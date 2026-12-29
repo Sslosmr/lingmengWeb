@@ -2,7 +2,7 @@
   <header class="agentMenu">
     <el-button v-if="parentFile" class="backButton" text circle :icon="IconArrowLeft" aria-label="返回父 Agent" title="返回父 Agent" @click="emit('back')" />
     <el-input
-      v-if="editingName && !parentFile"
+      v-if="editingName && !parentFile && !databaseMode"
       ref="nameInput"
       v-model="nameDraft"
       class="conversationName"
@@ -13,7 +13,7 @@
       @keydown.esc.prevent="editingName = false"
       @blur="saveName" />
     <span v-else class="conversationName">
-      <span class="conversationTitle" :class="{ readOnly: parentFile }" :title="name" :tabindex="sessionFile && !parentFile ? 0 : -1" @dblclick="editName" @keydown.enter.prevent="editName">{{ name }}</span>
+      <span class="conversationTitle" :class="{ readOnly: parentFile || databaseMode }" :title="name" :tabindex="sessionFile && !parentFile && !databaseMode ? 0 : -1" @dblclick="editName" @keydown.enter.prevent="editName">{{ name }}</span>
     </span>
     <div class="menuActions">
       <el-popover v-if="subAgents?.length" v-model:visible="subAgentsVisible" trigger="click" placement="bottom-end" :width="340" :showArrow="false" :popperStyle="{ maxWidth: 'calc(100vw - 24px)' }">
@@ -66,16 +66,16 @@
               <span class="historyName">{{ item.name }}</span>
               <icon-check v-if="item.file === sessionFile" :size="15" />
             </button>
-            <el-button class="historyAction" text circle :aria-label="`重命名对话 ${item.name}`" title="重命名对话" @click.stop="renameHistory(item)">
+            <el-button v-if="!databaseMode" class="historyAction" text circle :aria-label="`重命名对话 ${item.name}`" title="重命名对话" @click.stop="renameHistory(item)">
               <icon-pencil :size="14" />
             </el-button>
-            <el-button v-if="history.length > 1" class="historyAction" text circle :aria-label="`移除历史对话 ${item.name}`" title="移除历史对话" @click.stop="emit('remove', item.file)">
+            <el-button v-if="!databaseMode && history.length > 1" class="historyAction" text circle :aria-label="`移除历史对话 ${item.name}`" title="移除历史对话" @click.stop="emit('remove', item.file)">
               <icon-trash :size="14" />
             </el-button>
           </div>
         </div>
       </el-popover>
-      <el-button text circle :loading="configLoading" :icon="IconAdjustmentsHorizontal" aria-label="媒体生成控制" title="媒体生成控制" @click="openMediaConfig" />
+      <el-button v-if="!databaseMode" text circle :loading="configLoading" :icon="IconAdjustmentsHorizontal" aria-label="媒体生成控制" title="媒体生成控制" @click="openMediaConfig" />
       <slot name="actions" />
       <el-button text circle aria-label="关闭对话" title="关闭" @click="emit('close')"><icon-x :size="16" /></el-button>
     </div>
@@ -105,6 +105,7 @@ const props = defineProps<{
   loading: boolean;
   subAgents?: AgentSubAgent[];
   parentFile?: string;
+  databaseMode?: boolean;
 }>();
 const emit = defineEmits<{ newChat: []; history: []; select: [file: string]; rename: [file: string, name: string]; remove: [file: string]; close: []; openSubAgent: [file: string]; back: [] }>();
 const historyVisible = ref(false);
@@ -157,7 +158,7 @@ function selectSubAgent(file: string) {
 }
 
 async function editName() {
-  if (!props.sessionFile || props.parentFile) return;
+  if (!props.sessionFile || props.parentFile || props.databaseMode) return;
   nameDraft.value = props.name;
   editingName.value = true;
   await nextTick();
@@ -219,8 +220,9 @@ async function renameHistory(item: AgentHistory) {
 
   .menuActions {
     display: flex;
+    align-items: center;
     flex-shrink: 0;
-    gap: 4px;
+    gap: 6px;
 
     .subAgentTrigger {
       position: relative;
@@ -245,6 +247,7 @@ async function renameHistory(item: AgentHistory) {
     }
 
     :deep(.el-button) {
+      flex-shrink: 0;
       width: 28px;
       height: 28px;
       margin: 0;

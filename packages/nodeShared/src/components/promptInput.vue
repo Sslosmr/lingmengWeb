@@ -18,7 +18,7 @@ import { IconMaximize } from "@tabler/icons-vue";
 import xSender, { type AnyTagProps, type MentionItem } from "x-sender";
 import "x-sender/lib/XSender.css";
 
-const props = defineProps<{ references: (MentionItem & { value: string })[]; expandable?: boolean; placeholder?: string }>();
+const props = defineProps<{ references: (MentionItem & { value: string })[]; expandable?: boolean; placeholder?: string; stableReferences?: boolean }>();
 const model = defineModel<AnyTagProps[][]>({ required: true });
 const text = defineModel<string>("text", { default: "" });
 const senderElement = ref<HTMLElement>();
@@ -60,6 +60,7 @@ function normalizeModel(value: AnyTagProps[][]): AnyTagProps[][] {
   if (!value.length) return [[{ type: "Write", text: "" }]];
   return value.map(line => {
     const tags = line.flatMap((tag): AnyTagProps[] => {
+      if (tag.type === "Write" && props.stableReferences) return [tag];
       if (tag.type === "Write") return tag.text.split(/(\{\{ref \d+\}\})/g).map(text => {
         const reference = props.references.find(item => item.value === text);
         return reference

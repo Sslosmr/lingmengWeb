@@ -2,8 +2,8 @@
   <el-popover v-model:visible="settingsVisible" trigger="click" placement="top-start" width="min(340px, calc(100vw - 24px))" :disabled="disabled" :showArrow="false" :popperStyle="{ padding: '14px' }">
     <template #reference>
       <el-button class="settingsButton" text size="small" :disabled="disabled" :aria-expanded="settingsVisible" aria-label="视频生成设置">
-        <span class="ratioShape" :style="ratioStyle(ratio)" aria-hidden="true" />
-        <span>{{ [ratio, resolution, duration ? `${duration}秒` : ''].filter(Boolean).join(' · ') }}</span>
+        <span v-if="ratios.length" class="ratioShape" :style="ratioStyle(ratio)" aria-hidden="true" />
+        <span>{{ [ratios.length ? ratioLabel(ratio) : '', resolution, duration ? `${duration}秒` : ''].filter(Boolean).join(' · ') }}</span>
         <component :is="settingsVisible ? IconChevronDown : IconChevronUp" :size="14" aria-hidden="true" />
       </el-button>
     </template>
@@ -26,12 +26,12 @@
           </el-select>
         </div>
       </div>
-      <div class="sectionLabel">通用比例</div>
-      <div class="ratioOptions" role="group" aria-label="视频比例">
+      <div v-if="ratios.length" class="sectionLabel">通用比例</div>
+      <div v-if="ratios.length" class="ratioOptions" role="group" aria-label="视频比例">
         <el-button v-for="item in ratios" :key="item" class="ratioButton" :disabled="disabled" :aria-label="`比例 ${item}`" :aria-pressed="ratio === item" @click="ratio = item">
           <span class="ratioContent">
             <span class="ratioShape" :style="ratioStyle(item)" aria-hidden="true" />
-            <span>{{ item }}</span>
+            <span>{{ ratioLabel(item) }}</span>
           </span>
         </el-button>
       </div>
@@ -39,6 +39,7 @@
         <span class="sectionLabel">生成音频</span>
         <el-switch v-model="generateAudio" :disabled="disabled" aria-label="生成音频" />
       </div>
+      <slot />
     </div>
   </el-popover>
 </template>
@@ -49,32 +50,41 @@ import { ElButton, ElPopover, ElSelect, ElOption, ElSwitch } from "element-plus"
 import { IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
 import type { NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
 
-const props = defineProps<{ model?: NodeMediaModel; disabled?: boolean; ratios: string[] }>();
+const props = defineProps<{
+  model?: NodeMediaModel; disabled?: boolean; ratios: string[];
+  modeOptions?: { value: string; label: string }[];
+  durationOptions?: number[];
+  resolutionOptions?: string[];
+}>();
 const settingsVisible = ref(false);
 const duration = defineModel<number | undefined>("duration", { required: true });
 const resolution = defineModel<string>("resolution", { required: true });
 const ratio = defineModel<string>("ratio", { required: true });
 const mode = defineModel<string>("mode", { required: true });
-const generateAudio = defineModel<boolean>("generateAudio", { required: true });
+const generateAudio = defineModel<boolean>("generateAudio", { default: false });
 const modeLabels: Record<string, string> = {
   text: "文生视频", singleImage: "单图参考", startEndRequired: "首尾帧必填", endFrameOptional: "尾帧可选", startFrameOptional: "首帧可选",
 };
-const modes = computed(() => (props.model?.mode ?? []).map(item => ({
+const modes = computed(() => props.modeOptions ?? (props.model?.mode ?? []).map(item => ({
   value: JSON.stringify(item),
   label: Array.isArray(item) ? "混合参考" : modeLabels[item] ?? item,
 })));
 const mappings = computed(() => props.model?.durationResolutionMap ?? []);
-const durations = computed(() => [...new Set(mappings.value.flatMap(item => item.duration))].sort((a, b) => a - b));
-const resolutions = computed(() => resolutionsFor(duration.value));
+const durations = computed(() => props.durationOptions ?? [...new Set(mappings.value.flatMap(item => item.duration))].sort((a, b) => a - b));
+const resolutions = computed(() => props.resolutionOptions ?? resolutionsFor(duration.value));
 
 function resolutionsFor(value: number | undefined) {
   return [...new Set(mappings.value.filter(item => value !== undefined && item.duration.includes(value)).flatMap(item => item.resolution))];
 }
 
 function ratioStyle(value: string) {
-  const [width = 1, height = 1] = value.split(":").map(Number);
-  return { width: `${16 * Math.min(width / height, 1)}px`, height: `${16 * Math.min(height / width, 1)}px` };
+  const [width, height] = value.split(":").map(Number);
+  const ratio = Number(width) / Number(height);
+  const shapeRatio = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+  return { width: `${16 * Math.min(shapeRatio, 1)}px`, height: `${16 * Math.min(1 / shapeRatio, 1)}px` };
 }
+
+function ratioLabel(value: string) { return value === "adaptive" ? "随参考图" : value; }
 </script>
 
 <style scoped lang="scss">

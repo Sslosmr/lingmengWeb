@@ -2,13 +2,17 @@ import { inject, onScopeDispose, ref, watch } from "vue";
 import { useNode, useVueFlow, type Node } from "@vue-flow/core";
 import { ElMessage } from "element-plus";
 import { uploadNodeFile, useNodeFiles } from "@toonflow/nodes-scaffold/runtime";
+import { useNodePersistence } from "@toonflow/nodes-scaffold/nodePersistence";
+import { useMediaDerivation } from "@toonflow/node-shared/useMediaDerivation";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import type { PanoramaCapture } from "./imagePanorama";
 
-export function usePanoramaCapture(source: () => string) {
+export function usePanoramaCapture(source: () => string, sourceAssetId: () => string | undefined) {
   const { node } = useNode();
   const { addNodes, addEdges, removeNodes, findNode, getNodes, nodeTypes } = useVueFlow();
   const files = useNodeFiles();
+  const persistence = useNodePersistence();
+  const derivation = useMediaDerivation();
   const getCanvas = inject<(() => { id: string } | undefined) | undefined>("canvas", undefined);
   const getDirectory = inject<(() => string) | undefined>("workspaceDirectory", undefined);
   const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("batchCanvasHistory", action => action());
@@ -16,7 +20,7 @@ export function usePanoramaCapture(source: () => string) {
   let operation: AbortController | undefined;
   let disposed = false;
 
-  watch([source, () => getCanvas?.()?.id, () => {
+  watch([source, sourceAssetId, () => getCanvas?.()?.id, () => {
     try { return getDirectory?.(); } catch { return undefined; }
   }], () => operation?.abort(), { flush: "sync" });
   onScopeDispose(() => { disposed = true; operation?.abort(); });
@@ -38,6 +42,17 @@ export function usePanoramaCapture(source: () => string) {
       if (!source() || findNode(node.id) !== node) throw new Error("原图片节点已变化，请重新打开全景预览");
       if (!nodeTypes?.value?.["remote-imageNode"]) throw new Error("请先启用图片节点插件");
       const grouped = payload.images.length > 1;
+      if (persistence) {
+        const assetId = sourceAssetId();
+        const [image] = payload.images;
+        if (!assetId || !image || grouped) throw new Error("全景截图或来源无效，请重新截图");
+        const { width, height, blob } = image;
+        const label = `${node.data.label || "图片"} · ${image.label}`;
+        await derivation.save({ nodeId: node.id, outputKey: "image", assetId }, [{ label, width, height }],
+          async () => new File([blob], "panorama.png", { type: "image/png" }), { linkSource: true, signal: controller.signal });
+        ElMessage.success("已创建截图并连接原节点");
+        return;
+      }
       if (grouped && !nodeTypes?.value?.canvasGroup) throw new Error("当前画布不支持分组");
       workspace = files.getWorkspaceFiles();
       for (const image of payload.images) {

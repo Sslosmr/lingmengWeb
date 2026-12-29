@@ -28,6 +28,7 @@
           </span>
         </el-button>
       </div>
+      <slot />
     </div>
   </el-popover>
 </template>
@@ -43,8 +44,10 @@ const size = defineModel<string>("size", { required: true });
 const ratio = defineModel<string>("ratio", { required: true });
 
 function ratioStyle(value: string) {
-  const [width = 1, height = 1] = value.split(":").map(Number);
-  return { width: `${16 * Math.min(width / height, 1)}px`, height: `${16 * Math.min(height / width, 1)}px` };
+  const [width, height] = value.split(":").map(Number);
+  const ratio = Number(width) / Number(height);
+  const shapeRatio = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+  return { width: `${16 * Math.min(shapeRatio, 1)}px`, height: `${16 * Math.min(1 / shapeRatio, 1)}px` };
 }
 </script>
 

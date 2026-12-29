@@ -29,6 +29,7 @@ import { IconLogout, IconSettings } from "@tabler/icons-vue";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 
 const emit = defineEmits<{ openSettings: [] }>();
+const props = withDefaults(defineProps<{ homePath?: string }>(), { homePath: "/home" });
 const router = useRouter();
 const exitVisible = ref(false);
 const leaving = ref(false);
@@ -37,7 +38,7 @@ async function exitProject() {
   if (leaving.value) return;
   leaving.value = true;
   try {
-    await router.push("/home");
+    await router.push(props.homePath);
   } finally {
     leaving.value = false;
   }

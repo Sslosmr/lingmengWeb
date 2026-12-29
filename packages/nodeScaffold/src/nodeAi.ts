@@ -1,4 +1,5 @@
 import { onScopeDispose } from "vue";
+import { useNodePersistence } from "./nodePersistence";
 import { runAgentLoop, type AgentTool, type AgentToolResult } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Message, type Model } from "@earendil-works/pi-ai";
 import { EventSourceParserStream } from "eventsource-parser/stream";
@@ -168,9 +169,13 @@ async function requestModel(input: NodeAiRequest, context: Context, model: Model
 }
 
 export function useNodeAi() {
+  const persistence = useNodePersistence();
   const controller = new AbortController();
   onScopeDispose(() => controller.abort());
-  const requestSignal = (signal?: AbortSignal) => signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+  const requestSignal = (signal?: AbortSignal) => {
+    if (persistence) throw new Error("数据库项目尚未开放旧模型与节点 AI 能力");
+    return signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+  };
 
   async function getModels(signal?: AbortSignal) {
     return readModels<NodeAiModel>("/api/ai/models", requestSignal(signal));

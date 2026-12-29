@@ -9,7 +9,7 @@
               <rect v-for="(peak, index) in peaks" :key="index" :x="index * 4 + 1" :y="50 - Math.max(2, peak * 78) / 2" width="2" :height="Math.max(2, peak * 78)" rx="1" />
             </svg>
           </template>
-          <span v-else class="waveformStatus">{{ failed ? '无法播放音频' : waveformLoading ? '正在读取波形…' : '当前音频无法显示波形' }}</span>
+          <span v-else-if="failed || waveformStatus" class="waveformStatus">{{ failed ? '无法播放音频' : waveformStatus }}</span>
           <span v-if="duration && !failed" class="playhead" :style="{ left: `${progress}%` }" aria-hidden="true" />
           <input
             class="seekInput nodrag nopan nowheel"
@@ -44,13 +44,16 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { ElButton, ElMessage } from "element-plus";
 import { IconPlayerPlay, IconPlayerPause, IconVolume, IconVolumeOff } from "@tabler/icons-vue";
-import { getWaveformPeaks } from "../audioWaveform";
+import { readWaveformPeaks, waveformDurationLimit } from "../audioWaveform";
 
-const { src, label = "节点音频" } = defineProps<{ src: string; label?: string }>();
+const { src, label = "节点音频", waveformEnabled = true, boundedWaveform = false } = defineProps<{
+  src: string; label?: string; waveformEnabled?: boolean; boundedWaveform?: boolean;
+}>();
 const emit = defineEmits<{ loadedmetadata: [event: Event]; play: [] }>();
 const audio = ref<HTMLAudioElement>();
 const peaks = shallowRef<number[]>([]);
-const waveformLoading = ref(false);
+const waveformStatus = ref("");
+const waveformLimitMessage = "音频超出波形显示上限";
 const currentTime = ref(0);
 const duration = ref(0);
 const playing = ref(false);
@@ -61,29 +64,31 @@ const progress = computed(() => duration.value ? Math.min(100, Math.max(0, curre
 let animationFrame = 0;
 let disposed = false;
 
-watch(() => src, async (value, _previous, onCleanup) => {
-  const controller = new AbortController();
-  onCleanup(() => controller.abort());
+watch(() => src, () => {
   audio.value?.pause();
   stopProgress();
   currentTime.value = duration.value = 0;
   failed.value = false;
+}, { flush: "sync" });
+
+watch([() => src, () => waveformEnabled, () => boundedWaveform ? duration.value : 1], async ([value, enabled, seconds], _previous, onCleanup) => {
   peaks.value = [];
-  waveformLoading.value = true;
+  waveformStatus.value = "";
+  if (!enabled || !seconds || !value) return;
+  if (boundedWaveform && seconds > waveformDurationLimit) {
+    waveformStatus.value = waveformLimitMessage;
+    return;
+  }
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  waveformStatus.value = "正在读取波形…";
   try {
-    const response = await fetch(value, { signal: controller.signal });
-    if (!response.ok) throw new Error("无法读取音频");
-    const content = await response.arrayBuffer();
-    controller.signal.throwIfAborted();
-    // ACT: 使用浏览器完整解码后仅保留 128 个峰值；超长素材的解码内存开销可通过服务端分段提取优化。
-    const context = new OfflineAudioContext(1, 1, 48000);
-    const buffer = await context.decodeAudioData(content);
-    controller.signal.throwIfAborted();
-    peaks.value = getWaveformPeaks(Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index)));
+    const result = await readWaveformPeaks(value, controller.signal, boundedWaveform);
+    if (controller.signal.aborted) return;
+    peaks.value = result ?? [];
+    waveformStatus.value = result ? "" : waveformLimitMessage;
   } catch {
-    // ACT: 浏览器能播放但不能解码的格式仍保留播放和定位，波形区域提示不可用。
-  } finally {
-    if (!controller.signal.aborted) waveformLoading.value = false;
+    if (!controller.signal.aborted) waveformStatus.value = "当前音频无法显示波形";
   }
 }, { immediate: true });
 

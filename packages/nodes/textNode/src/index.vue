@@ -8,6 +8,9 @@
     :downloadName="`${nodeProps.label || '文本'}.md`"
     :bottomWidth="660"
     @fullscreen="fullscreen = true; editing = true">
+    <template v-if="persistence" #topActions>
+      <el-button :icon="IconVolume" :loading="creatingSpeech" :disabled="!textReady || !editableText.trim()" text @click.stop="createSpeech">转语音</el-button>
+    </template>
     <div class="textContent" :class="{ empty: !outputs.text.value.trim() }">
       <el-alert v-if="documentState.error" :title="documentState.error" type="error" :closable="false" showIcon>
         <el-button text size="small" :disabled="generating || textReloading" @click="editing = true">查看并复制当前正文</el-button>
@@ -18,7 +21,7 @@
       </div>
       <el-button class="editButton nodrag nopan" :icon="IconEdit" :disabled="generating || !textReady" text @dblclick.stop @click.stop="editing = true">编辑</el-button>
     </div>
-    <template #bottom>
+    <template v-if="!persistence" #bottom>
       <el-card class="promptCard" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
         <div class="promptHeader" v-if="refList.length">
           <referenceItem
@@ -43,17 +46,20 @@
   </nodeSkeleton>
   <el-dialog v-model="editing" title="编辑文本" width="min(860px, calc(100vw - 32px))" :fullscreen="fullscreen" alignCenter appendToBody @closed="fullscreen = false">
     <div class="textEditor" :class="{ fullscreen }">
-      <markdownEditor v-model="outputs.text.value" :files="textReady ? textFiles : undefined" :path="textPath" :active="editing" :disabled="generating || textReloading" :readonly="!!documentState.error" ariaLabel="编辑文本内容" />
+      <markdownEditor v-model="editableText" :files="textReady ? textFiles : undefined" :path="textPath" :active="editing" :disabled="generating || textReloading" :readonly="!!documentState.error" ariaLabel="编辑文本内容" />
     </div>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, inject, onMounted, ref, watch } from "vue";
+import { useVueFlow } from "@vue-flow/core";
 import { ElAlert, ElButton, ElCard, ElSelect, ElDialog, ElOption, ElOptionGroup, ElMessage, ElMessageBox } from "element-plus";
-import { IconEdit, IconFileText, IconSparkles, IconArrowUp } from "@tabler/icons-vue";
+import { IconEdit, IconFileText, IconSparkles, IconArrowUp, IconVolume } from "@tabler/icons-vue";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeAiModel, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
+import { placeMediaNodes } from "@toonflow/node-shared/mediaNodeLayout";
+import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
 import markdownEditor from "./markdownEditor.vue";
 import markdownPreview from "./markdownPreview.vue";
@@ -71,11 +77,13 @@ defineOptions({
     { id: "text", type: "source", dataType: "STRING", label: "文本输出" },
   ] satisfies NodeHandle[],
 });
-const { node, nodeProps, outputs, ai, files, nodeEvent, previewReady } = useNode({
+const { node, nodeProps, outputs, ai, files, nodeEvent, previewReady, persistence } = useNode({
   label: "文本",
   outputs: { text: { dataType: "STRING", value: "" } },
 });
 const { refList, referenceMentions, setReferencePreview, removeReference } = useNodeReferences();
+const { getNodes, nodeTypes } = useVueFlow();
+const creatingSpeech = ref(false);
 const editing = ref(false);
 const fullscreen = ref(false);
 const downloadUrl = ref("");
@@ -87,7 +95,7 @@ watch([() => outputs.value.text.value, () => node.selected || !!documentContext?
   downloadUrl.value = url;
   onCleanup(() => URL.revokeObjectURL(url));
 }, { immediate: true });
-const data = computed(() => node.data as typeof node.data & { prompt?: string; promptModel?: PromptModel; model?: string; textPath?: string; textSnapshot?: string });
+const data = computed(() => node.data as typeof node.data & { prompt?: string; promptModel?: PromptModel; model?: string; textPath?: string; textSnapshot?: string; textDraft?: string });
 const prompt = computed({ get: () => data.value.prompt ?? "", set: (value: string) => { data.value.prompt = value; } });
 const model = computed({ get: () => data.value.model ?? "", set: (value: string) => { data.value.model = value; } });
 const models = ref<NodeAiModel[]>([]);
@@ -104,6 +112,28 @@ let textSaving = Promise.resolve();
 let textSnapshot: Awaited<ReturnType<typeof textFiles.readTextSnapshot>> | undefined;
 let textRevision = 0;
 const documentState = useNodeDocumentState();
+const editableText = computed({
+  get: () => persistence ? String(data.value.textDraft ?? outputs.value.text.value) : outputs.value.text.value,
+  set(value: string) {
+    if (persistence) void persistence.saveDocument(node.id, value).catch(error => ElMessage.error(error.message));
+    else outputs.value.text.value = value;
+  },
+});
+async function createSpeech() {
+  if (!persistence || creatingSpeech.value || !textReady.value || !editableText.value.trim()) return;
+  creatingSpeech.value = true;
+  try {
+    if (!nodeTypes?.value?.["remote-audioGenerationNode"]) throw new Error("请先启用音频生成节点插件");
+    const rectangle = (item: typeof node) => ({ ...item.computedPosition, width: item.dimensions.width || 320, height: item.dimensions.height || 300 });
+    const [position] = placeMediaNodes(rectangle(node), getNodes.value.map(rectangle), [{ width: 320, height: 240 }]);
+    const label = `${Array.from(nodeProps.value.label || "文本").slice(0, 195).join("")} · 语音`;
+    await persistence.createSpeechNode(node.id, label, position!);
+  } catch (error) {
+    showNodeError(error, "语音节点创建失败");
+  } finally {
+    creatingSpeech.value = false;
+  }
+}
 function saveText(value: string) {
   const revision = ++textRevision;
   documentState.dirty = true;
@@ -123,6 +153,7 @@ function saveText(value: string) {
   return textSaving;
 }
 nodeEvent.on("save", async (reason) => {
+  if (persistence) { await persistence.flush(); return; }
   await textLoading;
   if (!textReady.value) throw new Error("文本尚未加载，无法保存");
   if (reason === "reload" && generating.value) throw new Error("文本正在生成，请完成后再刷新节点");
@@ -138,6 +169,11 @@ nodeEvent.on("save", async (reason) => {
 });
 onMounted(() => { textLoading = loadText(); });
 async function loadText(fromDisk = false) {
+  if (persistence) {
+    try { outputs.value.text.value = (await persistence.readDocument(node.id)).content; textReady.value = true; }
+    catch (error) { documentState.error = error instanceof Error ? error.message : "正文读取失败"; }
+    return;
+  }
   textReloading.value = true;
   textReady.value = false;
   try {
@@ -193,7 +229,7 @@ async function reloadText() {
 }
 
 watch(() => outputs.value.text.value, async (value) => {
-  if (!textReady.value) return;
+  if (persistence || !textReady.value) return;
   documentState.dirty = true;
   if (generating.value) return;
   try { await saveText(value); }
@@ -207,6 +243,7 @@ nodeEvent.on("copy", () => {
 onMounted(loadModels);
 
 async function loadModels() {
+  if (persistence) return;
   if (modelsLoading.value) return;
   modelsLoading.value = true;
   try {

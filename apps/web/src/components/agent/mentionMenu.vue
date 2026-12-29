@@ -6,7 +6,8 @@
         <el-card class="mentionPopup" shadow="always" :bodyStyle="{ padding: '0' }" :style="{ maxHeight: `${popupHeight}px` }">
           <div class="mentionHeader"><strong>提及输出与素材</strong><el-button text circle size="small" aria-label="关闭提及" @click="closeMenu"><icon-x :size="14" /></el-button></div>
           <div class="mentionScopes" aria-label="提及来源">
-            <button v-for="item in scopes" :key="item.id" type="button" :class="{ selected: scope === item.id }" :aria-pressed="scope === item.id" @click="changeScope(item.id)">{{ item.name }}</button>
+            <button v-for="item in visibleScopes" :key="item.id" type="button" :class="{ selected: scope === item.id }" :aria-pressed="scope === item.id" @click="changeScope(item.id)">{{ item.name }}</button>
+            <button v-if="projectId && getSelectedNodes" type="button" :disabled="selecting" @click="insertSelectedNodes">引用选中节点</button>
           </div>
           <div v-if="selectedNode || selectedCanvas || assetPath" class="mentionBreadcrumb">
             <el-button text circle size="small" aria-label="返回上一级" @click="goBack"><icon-chevron-left :size="15" /></el-button>
@@ -41,20 +42,22 @@
 <script setup lang="ts">
 import { translate } from "@toonflow/i18n/vue";
 
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from "vue";
 import { ClickOutside as vClickOutside, type ScrollbarInstance } from "element-plus";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { IconAt, IconBox, IconCheck, IconChevronLeft, IconChevronRight, IconFileText, IconFolder, IconVector, IconVideo, IconMusic, IconPhoto, IconSearch, IconX } from "@tabler/icons-vue";
-import type { AgentMention } from "@toonflow/server/agent/types";
+import type { AgentMention } from "./types";
 import { mentionAssetType } from "@toonflow/server/agent/mentionSources";
 import { useMentionSources, type MentionAsset, type MentionNode, type MentionOutput } from "./mentionSources";
 import mentionThumbnail from "./mentionThumbnail.vue";
 
-const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; currentCanvasId?: string }>();
+const props = defineProps<{ directory?: string; projectId?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; currentCanvasId?: string }>();
 const emit = defineEmits<{ select: [mentions: AgentMention[]]; dismiss: []; open: [] }>();
-const sources = useMentionSources(() => props.directory);
+const sources = useMentionSources(() => props.directory, () => props.projectId);
+const getSelectedNodes = inject<(() => { canvasId: string; nodeIds: string[] }) | undefined>("databaseSelectedNodes", undefined);
 const listId = useId();
 const scopes = [{ id: "current", get name() { return translate("当前画布"); } }, { id: "other", get name() { return translate("其他画布"); } }, { id: "assets", get name() { return translate("全局素材"); } }] as const;
+const visibleScopes = computed(() => scopes.filter(item => !props.projectId || item.id !== "assets"));
 type MentionScope = typeof scopes[number]["id"];
 type MentionRow = { id: string; name: string; kind: "canvas" | "node" | "output" | "file" | "directory"; available: boolean; description: string; dataType?: string; thumbnail?: { url: string; mimeType: string }; outputCount: number };
 const typeLabels: Record<string, string> = { STRING: "文本", INT: "整数", FLOAT: "数字", BOOLEAN: "布尔值", IMAGE: "图片", MASK: "遮罩", VIDEO: "视频", AUDIO: "音频", FILE: "文件" };
@@ -183,6 +186,26 @@ async function loadList(append = false) {
 
 function loadMore() {
   void loadList(true);
+}
+
+async function insertSelectedNodes() {
+  const selection = getSelectedNodes?.();
+  if (!selection?.nodeIds.length) { selectionError.value = "请先在画布选择节点"; return; }
+  if (selection.nodeIds.length > 20) { selectionError.value = "每条消息最多提及 20 个节点"; return; }
+  selecting.value = true;
+  selectionError.value = "";
+  try {
+    const mentions: AgentMention[] = [];
+    for (const nodeId of selection.nodeIds) {
+      mentions.push(await sources.selectCanvas({ canvasId: selection.canvasId, nodeId, outputId: "node" }));
+    }
+    emit("select", mentions);
+    closeMenu();
+  } catch (cause) {
+    selectionError.value = cause instanceof Error ? cause.message : "读取选中节点失败";
+  } finally {
+    selecting.value = false;
+  }
 }
 
 async function chooseRow(row: MentionRow) {

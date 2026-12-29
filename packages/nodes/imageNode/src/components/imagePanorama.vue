@@ -2,9 +2,9 @@
   <el-dropdown ref="dropdown" trigger="click" virtualTriggering :virtualRef="trigger" :disabled="disabled || busy || !src" @command="selectAction">
     <template #dropdown>
       <el-dropdown-menu>
-        <el-dropdown-item command="generateSphere">生成720°全景图</el-dropdown-item>
-        <el-dropdown-item command="generateCylinder">生成360°环绕图</el-dropdown-item>
-        <el-dropdown-item command="previewSphere" divided>预览720°全景图</el-dropdown-item>
+        <el-dropdown-item v-if="!persistence || persistence.createImageVariation" command="generateSphere">生成720°全景图</el-dropdown-item>
+        <el-dropdown-item v-if="!persistence" command="generateCylinder">生成360°环绕图</el-dropdown-item>
+        <el-dropdown-item command="previewSphere" :divided="!persistence || !!persistence.createImageVariation">预览720°全景图</el-dropdown-item>
         <el-dropdown-item command="previewCylinder">预览360°环绕图</el-dropdown-item>
       </el-dropdown-menu>
     </template>
@@ -30,7 +30,7 @@
       </div>
     </template>
     <div class="panoramaPanel nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @wheel.stop @keydown.stop>
-      <imagePanoramaPreview v-if="visible" ref="previewStage" :src="src" :mode="mode" :disabled="disabled || saving" @capture="saveCapture" />
+      <imagePanoramaPreview v-if="visible" ref="previewStage" :src="src" :mode="mode" :disabled="disabled || saving" :allowGrouping="!persistence" @capture="saveCapture" />
     </div>
   </el-dialog>
 </template>
@@ -41,6 +41,7 @@ import { ElDialog, ElDropdown, ElDropdownItem, ElDropdownMenu } from "element-pl
 import { IconPanoramaHorizontal } from "@tabler/icons-vue";
 import { useNode } from "@vue-flow/core";
 import type { NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import { useNodePersistence, type ImageConfig } from "@toonflow/nodes-scaffold/nodePersistence";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { buildPanoramaPrompt, type PanoramaMode } from "../imagePanorama";
 import { usePanoramaCapture } from "../usePanoramaCapture";
@@ -50,6 +51,7 @@ import imagePanoramaPreview from "./imagePanoramaPreview.vue";
 const props = defineProps<{ src: string; source?: NodeMediaValue; disabled?: boolean }>();
 const emit = defineEmits<{ open: [] }>();
 const { node } = useNode();
+const persistence = useNodePersistence();
 const dropdown = ref<InstanceType<typeof ElDropdown>>();
 const trigger = ref<HTMLElement>();
 const visible = ref(false);
@@ -57,12 +59,12 @@ const mode = ref<PanoramaMode>("sphere");
 const creating = ref(false);
 const createVariation = useImageVariationNode();
 const previewStage = ref<InstanceType<typeof imagePanoramaPreview>>();
-const { saving, saveCapture } = usePanoramaCapture(() => props.src);
+const { saving, saveCapture } = usePanoramaCapture(() => props.src, () => props.source?.assetId);
 const busy = computed(() => creating.value || saving.value || !!previewStage.value?.capturing);
 
 defineExpose({ open, busy, visible });
 
-watch(() => props.src, () => { visible.value = false; }, { flush: "sync" });
+watch([() => props.src, () => props.source?.assetId], () => { visible.value = false; }, { flush: "sync" });
 
 async function open(event: MouseEvent) {
   if (props.disabled || busy.value || !props.src) return;
@@ -79,15 +81,29 @@ async function selectAction(command: string) {
     visible.value = true;
     return;
   }
-  if (!props.source) return;
+  const source = props.source;
+  if (!source) return;
   creating.value = true;
   try {
+    const ratio = mode.value === "sphere" ? "2:1" : "4:1";
+    let size = typeof node.data.size === "string" ? node.data.size : "";
+    let databaseModel: ImageConfig["model"] = null;
+    if (persistence) {
+      const current = node.data.databaseConfig as ImageConfig | undefined;
+      const models = (await persistence.listModels()).filter(model => model.imageRatios.includes(ratio));
+      const choice = models.find(model => model.providerId === current?.model?.providerId && model.modelId === current?.model?.modelId) ?? models[0];
+      if (!choice) throw new Error(`暂无支持 ${ratio} 的图片模型`);
+      const sizes = choice.imageSizes.filter(value => value !== "768sq");
+      const currentSize = current?.size ?? "";
+      size = sizes.includes(currentSize) ? currentSize : sizes[0] ?? "";
+      if (!size) throw new Error(`当前模型没有支持 ${ratio} 的分辨率`);
+      databaseModel = { providerId: choice.providerId, modelId: choice.modelId };
+    }
     await createVariation({
       label: mode.value === "sphere" ? "720°全景图" : "360°环绕图",
       prompt: buildPanoramaPrompt(mode.value),
       model: typeof node.data.model === "string" ? node.data.model : "",
-      size: typeof node.data.size === "string" ? node.data.size : "",
-      ratio: mode.value === "sphere" ? "2:1" : "4:1",
+      size, ratio, databaseModel, sourceAssetId: source.assetId,
     });
   } catch (error) {
     showNodeError(error, "全景节点创建失败");

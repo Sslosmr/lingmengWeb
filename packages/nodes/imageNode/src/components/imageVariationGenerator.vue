@@ -22,6 +22,7 @@ import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElOption, ElOptionGroup, ElPopover, ElSelect } from "element-plus";
 import { IconSparkles } from "@tabler/icons-vue";
 import { useNodeAi, useNodeToolsContext, type NodeMediaModel, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import { useNodePersistence, type ImageConfig } from "@toonflow/nodes-scaffold/nodePersistence";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { useImageVariationNode } from "../useImageVariationNode";
@@ -40,9 +41,10 @@ const generating = defineModel<boolean>("generating", { default: false });
 const { id, node } = useNode();
 const { findNode, getEdges } = useVueFlow();
 const ai = useNodeAi();
+const persistence = useNodePersistence();
 const getNodeTools = useNodeToolsContext();
 const createVariation = useImageVariationNode();
-const models = ref<NodeMediaModel[]>([]);
+const models = ref<(Pick<NodeMediaModel, "providerId" | "providerLabel" | "modelId" | "label" | "imageSizes" | "imageRatios"> & { configVersion?: number })[]>([]);
 const modelsLoading = ref(false);
 const busy = computed(() => props.disabled || generating.value);
 const modelGroups = computed(() => groupNodeModels(models.value));
@@ -68,7 +70,7 @@ watch(selectedModel, choice => {
 watch(() => props.aspectRatio, value => {
   if (value && ratioFromSource && selectedModel.value) { props.settings.ratio = nearestRatio(); ratioFromSource = false; }
 });
-watch(() => [props.source?.url, props.source?.mimeType], () => generationController?.abort(), { flush: "sync" });
+watch(() => [props.source?.url, props.source?.mimeType, props.source?.assetId], () => generationController?.abort(), { flush: "sync" });
 onMounted(refreshModels);
 onScopeDispose(() => { disposed = true; generationController?.abort(); });
 
@@ -76,18 +78,21 @@ async function refreshModels() {
   if (modelsLoading.value || busy.value) return;
   modelsLoading.value = true;
   try {
-    const result = await ai.getMediaModels();
+    const result = persistence ? (await persistence.listModels()).map(item => ({ ...item, providerLabel: item.providerId }))
+      : (await ai.getMediaModels()).filter(item => item.type === "image");
     if (disposed) return;
     if (inheritModelConfig) {
+      const config = node.data.databaseConfig as ImageConfig | undefined;
+      const settings = persistence ? { model: config?.model && JSON.stringify([config.model.providerId, config.model.modelId]), size: config?.size, ratio: config?.ratio } : node.data;
       for (const key of ["model", "size", "ratio"] as const) {
-        const value = node.data[key];
+        const value = settings[key];
         if (typeof value === "string" && value.trim()) props.settings[key] = value;
       }
       ratioFromSource = !props.settings.ratio;
       inheritModelConfig = false;
     }
-    models.value = result.filter(item => item.type === "image");
-    if (!props.settings.model) {
+    models.value = result;
+    if (!selectedModel.value) {
       const choice = models.value[0];
       props.settings.model = choice ? JSON.stringify([choice.providerId, choice.modelId]) : "";
     }
@@ -96,11 +101,22 @@ async function refreshModels() {
 }
 
 async function generate() {
-  if (disposed || busy.value || modelsLoading.value || !selectedModel.value || !props.source || !props.prompt.trim()) return;
+  const choice = selectedModel.value;
+  if (disposed || busy.value || modelsLoading.value || !choice || !props.source || !props.prompt.trim()) return;
   const controller = generationController = new AbortController();
   generating.value = true;
   try {
-    const { nodeId, edgeId } = await createVariation({ ...props.settings, label: props.label, prompt: props.prompt }, controller.signal);
+    const { nodeId, edgeId } = await createVariation({ ...props.settings, label: props.label, prompt: props.prompt, sourceAssetId: props.source.assetId,
+      databaseModel: { providerId: choice.providerId, modelId: choice.modelId } }, controller.signal);
+    if (persistence && choice.configVersion !== undefined) {
+      try {
+        controller.signal.throwIfAborted();
+        await persistence.submitGeneration(nodeId, choice.configVersion);
+      } finally {
+        if (!disposed) emit("generated");
+      }
+      return;
+    }
     const createdNode = findNode(nodeId);
     await getNodeTools().call({ nodeId, name: "node:getConfig", args: {} }, controller.signal);
     if (!createdNode || findNode(nodeId) !== createdNode || !getEdges.value.some(edge => edge.id === edgeId && edge.source === id && edge.sourceHandle === "image" && edge.target === nodeId && edge.targetHandle === "in")) {

@@ -111,7 +111,7 @@ watch([() => workspaceStore.project?.directory, workspaceName], () => {
 function saveProjectName(event: Event) {
   if (event instanceof KeyboardEvent && event.isComposing) return;
   const project = workspaceStore.project;
-  if (project) workspaceStore.renameProject(project.directory, projectNameDraft.value);
+  if (project?.directory) workspaceStore.renameProject(project.directory, projectNameDraft.value);
   projectNameDraft.value = workspaceName.value;
 }
 

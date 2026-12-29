@@ -6,21 +6,32 @@
     :bottomWidth="actions?.mode === 'speed' ? 440 : 660"
     topWidth="max-content"
     :downloadUrl="previewUrl"
-    :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
+    :downloadName="downloadName"
     :fullscreenVisible="false"
     style="width: 360px">
     <template #topActions>
-      <el-button :icon="IconScissors" :disabled="busy || !previewUrl" text title="截取音频" aria-label="截取音频" @click.stop="actions?.open('clip')">截取</el-button>
-      <el-button :icon="IconGauge" :disabled="busy || !previewUrl" text title="音频变速" aria-label="音频变速" @click.stop="actions?.open('speed')">变速</el-button>
-      <el-button :icon="IconTransfer" :loading="uploading" :disabled="busy" text title="替换音频" aria-label="替换音频" @click.stop="fileInput?.click()">替换音频</el-button>
-      <input ref="fileInput" type="file" accept="audio/*" hidden aria-label="选择替换音频" :disabled="busy" @change="replaceOutput" />
+      <musicEditMenu v-if="persistence" :disabled="!outputFile || processingDisabled || actions?.processing" />
+      <template v-if="!persistence || persistence.processMedia">
+        <el-button :icon="IconScissors" :disabled="processingDisabled || actions?.processing || !previewUrl" text title="截取音频" aria-label="截取音频" @click.stop="actions?.open('clip')">截取</el-button>
+        <el-button :icon="IconGauge" :disabled="processingDisabled || actions?.processing || !previewUrl" text title="音频变速" aria-label="音频变速" @click.stop="actions?.open('speed')">变速</el-button>
+      </template>
+      <template v-if="!persistence">
+        <el-button :icon="IconTransfer" :loading="uploading" :disabled="busy" text title="替换音频" aria-label="替换音频" @click.stop="fileInput?.click()">替换音频</el-button>
+        <input ref="fileInput" type="file" accept="audio/*" hidden aria-label="选择替换音频" :disabled="busy" @change="replaceOutput" />
+      </template>
+      <databaseMediaOutput v-else mediaType="audio" :disabled="processingDisabled || actions?.processing" />
     </template>
     <div v-loading="generating || uploading" class="audioContent nopan" :aria-busy="generating || uploading">
-      <audioPlayer v-if="previewUrl" ref="player" class="audioPreview" :src="previewUrl" @loadedmetadata="updateNodeInternals" />
+      <audioPlayer v-if="previewUrl" ref="player" class="audioPreview" :src="previewUrl" :boundedWaveform="!!persistence" @loadedmetadata="updateNodeInternals" />
       <div v-else class="audioEmpty" role="img" aria-label="暂无生成音频"><icon-music-bolt :size="48" stroke="1.25" aria-hidden="true" /></div>
+    </div>
+    <div v-if="databaseGeneration?.message" class="generationStatus" role="status" aria-live="polite">
+      {{ databaseGeneration.message }}
+      <span v-if="databaseGeneration.generating && outputFile"> · 显示上次结果</span>
     </div>
     <template #bottom>
       <div v-if="actions?.mode === 'speed'" ref="speedTarget" />
+      <databaseConfig v-else-if="persistence" />
       <el-card v-else class="promptCard" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
         <referenceItem v-if="refList.length" v-model="refList" @preview="setReferencePreview" @remove="removeReference" />
         <promptInput v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" placeholder="描述您想要的音频效果或输入待朗读文本" expandable />
@@ -56,23 +67,26 @@
       </el-card>
     </template>
   </nodeSkeleton>
-  <audioActions ref="actions" :file="outputFile" :src="previewUrl" :target="speedTarget" :disabled="generating || deleting || uploading" @pause="player?.pause()" />
+  <audioActions v-if="!persistence || persistence.processMedia" ref="actions" :file="outputFile" :src="previewUrl" :target="speedTarget" :disabled="processingDisabled" @pause="player?.pause()" />
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref, watch } from "vue";
+import { computed, onMounted, onScopeDispose, reactive, ref, watch } from "vue";
 import { ElButton, ElCard, ElLoading, ElOption, ElOptionGroup, ElSelect } from "element-plus";
 import { IconArrowUp, IconGauge, IconMusicBolt, IconPlayerStop, IconScissors, IconTransfer } from "@tabler/icons-vue";
 import { getTargetValues, isTypeCompatible, nodeSkeleton, nodeTools, useNode, z, type NodeAudioRequest, type NodeHandle, type NodeInputValue, type NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
-import { useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
+import { useDatabaseGeneration, useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
 import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
 import audioPlayer from "@toonflow/node-audio/audioPlayer";
 import audioActions from "@toonflow/node-audio/audioActions";
+import musicEditMenu from "@toonflow/node-audio/musicEditMenu";
 import promptInput from "@toonflow/node-shared/promptInput";
 import referenceItem from "@toonflow/node-shared/referenceItem";
 import mediaPrice from "@toonflow/node-shared/mediaPrice";
+import databaseMediaOutput from "@toonflow/node-shared/databaseMediaOutput";
+import databaseConfig from "./components/databaseConfig.vue";
 import generationSettings from "./components/generationSettings.vue";
 import { formatOptions, languageOptions, sampleRateOptions } from "./audioSettings";
 
@@ -85,15 +99,17 @@ defineOptions({
   ] satisfies NodeHandle[],
 });
 const vLoading = ElLoading.directive;
-const { id, node, nodeProps, nodeEvent, outputs, files, ai, updateNodeInternals } = useNode({ label: "音频生成" });
+const { id, node, nodeProps, nodeEvent, outputs, files, ai, persistence, updateNodeInternals } = useNode({ label: "音频生成" });
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
 const data = computed(() => node.data as { prompt: string; promptModel: PromptModel; model: string; language: string; sampleRate: number; format: string });
-data.value.prompt ??= "";
-data.value.promptModel ??= [];
-data.value.model ??= "";
-data.value.language ??= "zh-CN";
-data.value.sampleRate ??= 24000;
-data.value.format ??= "wav";
+if (!persistence) {
+  data.value.prompt ??= "";
+  data.value.promptModel ??= [];
+  data.value.model ??= "";
+  data.value.language ??= "zh-CN";
+  data.value.sampleRate ??= 24000;
+  data.value.format ??= "wav";
+}
 const { refList, referenceMentions, setReferencePreview, removeReference } = useNodeReferences();
 const models = ref<NodeMediaModel[]>([]);
 const modelsLoading = ref(false);
@@ -109,8 +125,10 @@ let generation: Promise<void> | undefined;
 let modelsRequest: Promise<void> | undefined;
 let modelsRefreshPending = false;
 const generationState = useNodeGeneration(outputs, () => generationController?.abort());
-const { generating } = generationState;
-const busy = computed(() => generating.value || uploading.value || deleting.value || !!actions.value?.processing);
+const databaseGeneration = persistence ? reactive(useDatabaseGeneration(id, persistence)) : undefined;
+const generating = computed(() => databaseGeneration ? databaseGeneration.generating : generationState.generating.value);
+const processingDisabled = computed(() => generating.value || uploading.value || deleting.value || !!databaseGeneration?.sending || !!databaseGeneration?.unknown);
+const busy = computed(() => processingDisabled.value || !!actions.value?.processing);
 watch(busy, value => { if (!value && modelsRefreshPending) void refreshProviderModels(); });
 const selectedModel = computed(() => models.value.find(item => JSON.stringify([item.providerId, item.modelId]) === data.value.model));
 const modelGroups = computed(() => groupNodeModels(models.value));
@@ -132,6 +150,13 @@ const generationInput = computed<Omit<NodeAudioRequest, "directory"> | undefined
   };
 });
 const outputFile = computed(() => outputs.value.audio?.dataType === "AUDIO" ? outputs.value.audio.value : undefined);
+const downloadName = computed(() => {
+  const file = outputFile.value;
+  if (!file) return undefined;
+  if (!persistence) return file.url.split(/[\\/]/).at(-1);
+  const extension = file.mimeType === "audio/mpeg" ? "mp3" : file.mimeType === "audio/mp4" ? "m4a" : "wav";
+  return `${file.assetId}.${extension}`;
+});
 const previewUrl = files.useFileUrl(outputFile, error => showNodeError(error, "音频读取失败"));
 
 function referencesAllowed(values: NodeInputValue[]) {
@@ -139,6 +164,7 @@ function referencesAllowed(values: NodeInputValue[]) {
 }
 
 nodeEvent.on("canConnect", (connection, context) => {
+  if (persistence) return true;
   // ACT: 重验已有连线时不重复计数；未产出内容的来源仍按声明类型占位。
   const edges = context.edges.filter(edge => edge.source !== connection.source || edge.sourceHandle !== connection.sourceHandle
     || edge.target !== connection.target || edge.targetHandle !== connection.targetHandle);
@@ -146,6 +172,7 @@ nodeEvent.on("canConnect", (connection, context) => {
 });
 
 onMounted(() => {
+  if (persistence) return;
   window.addEventListener("toonflow:plugin-installed", refreshProviderModels);
   window.addEventListener("toonflow:provider-config-changed", refreshProviderModels);
   void refreshProviderModels();
@@ -194,6 +221,7 @@ function loadModels() {
 }
 
 async function startGeneration() {
+  if (persistence) throw new Error("数据库音乐请通过持久任务入口生成");
   if (busy.value || disposed) throw new Error("音频正在处理或节点已关闭，请稍后重试");
   const input = generationInput.value;
   if (!input) throw new Error("请先选择音频模型");
@@ -242,9 +270,11 @@ async function replaceOutput(event: Event) {
 }
 
 nodeEvent.on("save", reason => {
+  if (persistence) return;
   if (uploading.value || (reason === "reload" && busy.value)) throw new Error("音频处理中，请完成或取消后再刷新节点");
 });
 nodeEvent.on("delete", async () => {
+  if (persistence) return;
   if (uploading.value) throw new Error("音频正在替换，请稍后删除节点");
   deleting.value = true;
   generationController?.abort();
@@ -329,6 +359,7 @@ nodeTools.register({
 </script>
 
 <style scoped lang="scss">
+.generationStatus { padding: 6px 4px; font-size: 12px; color: var(--el-text-color-secondary); }
 .audioContent {
   position: relative;
   min-height: 144px;

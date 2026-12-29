@@ -5,19 +5,24 @@
     :topVisible="node.selected"
     topWidth="max-content"
     :downloadUrl="previewUrl"
-    :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
+    :downloadName="downloadName"
     @fullscreen="player?.enterFullscreen()"
     :bottomWidth="660"
     :style="{ width: previewUrl && videoWidth ? `${videoWidth + 18}px` : undefined }">
     <template #topActions>
-      <el-button :icon="IconMusic" text :disabled="!outputFile || generating || deleting || uploading || actions?.processing" @click.stop="actions?.open('extractAudio')">提取音轨</el-button>
-      <el-button :icon="IconLayersSubtract" text :disabled="!outputFile || generating || deleting || uploading || actions?.processing" @click.stop="actions?.open('separate')">分离音视频</el-button>
-      <el-button :icon="IconScissors" text :disabled="!outputFile || generating || deleting || uploading || actions?.processing" @click.stop="actions?.open('trim')">截取片段</el-button>
-      <mediaHistory mediaType="video" :current="outputFile" :disabled="generating || deleting || uploading" @select="outputs.video = { dataType: 'VIDEO', value: $event }" />
-      <el-button :icon="IconTransfer" :loading="uploading" :disabled="generating || deleting" text title="替换视频" aria-label="替换视频" @click.stop="fileInput?.click()">替换视频</el-button>
-      <input ref="fileInput" type="file" accept="video/*" hidden aria-label="选择替换视频" :disabled="generating || deleting || uploading" @change="replaceOutput" />
+      <template v-if="!persistence || persistence.processMedia">
+        <el-button :icon="IconMusic" text :disabled="!outputFile || processingDisabled || actions?.processing" @click.stop="actions?.open('extractAudio')">提取音轨</el-button>
+        <el-button :icon="IconLayersSubtract" text :disabled="!outputFile || processingDisabled || actions?.processing" @click.stop="actions?.open('separate')">分离音视频</el-button>
+        <el-button :icon="IconScissors" text :disabled="!previewUrl || processingDisabled || actions?.processing" @click.stop="actions?.open('trim')">截取片段</el-button>
+      </template>
+      <template v-if="!persistence">
+        <mediaHistory mediaType="video" :current="outputFile" :disabled="generating || deleting || uploading" @select="outputs.video = { dataType: 'VIDEO', value: $event }" />
+        <el-button :icon="IconTransfer" :loading="uploading" :disabled="generating || deleting" text title="替换视频" aria-label="替换视频" @click.stop="fileInput?.click()">替换视频</el-button>
+        <input ref="fileInput" type="file" accept="video/*" hidden aria-label="选择替换视频" :disabled="generating || deleting || uploading" @change="replaceOutput" />
+      </template>
+      <databaseMediaOutput v-else mediaType="video" :current="outputFile" :disabled="processingDisabled || actions?.processing" />
     </template>
-    <template #topRightActions>
+    <template v-if="!persistence || persistence.derivations" #topRightActions>
       <el-dropdown trigger="click" placement="bottom-end" :disabled="!player?.ready || player?.capturing || generating || deleting || uploading" @command="player?.captureFrame($event)">
         <el-button :icon="IconPhotoScan" :loading="player?.capturing" :disabled="!player?.ready || player?.capturing || generating || deleting || uploading" text title="截取视频帧" aria-label="截取视频帧" />
         <template #dropdown>
@@ -34,14 +39,20 @@
         v-if="previewUrl"
         ref="player"
         :src="previewUrl"
+        :captureEnabled="!persistence || !!persistence.derivations"
         label="生成视频"
         @loadedmetadata="resizeVideo" />
       <div v-else class="videoEmpty" role="img" aria-label="暂无生成视频">
         <icon-camera-ai :size="48" stroke="1.25" aria-hidden="true" />
       </div>
     </div>
+    <div v-if="databaseGeneration?.message" class="generationStatus" role="status" aria-live="polite">
+      {{ databaseGeneration.message }}
+      <span v-if="databaseGeneration.generating && outputFile"> · 显示上次结果</span>
+    </div>
     <template #bottom>
-      <el-card class="promptCard" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
+      <databaseConfig v-if="persistence" />
+      <el-card v-else class="promptCard" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
         <referenceItem
           v-if="refList.length"
           v-model="refList"
@@ -95,24 +106,26 @@
       </el-card>
     </template>
   </nodeSkeleton>
-  <videoActions ref="actions" :file="outputFile" :src="previewUrl" :disabled="generating || deleting || uploading" />
+  <videoActions v-if="!persistence || persistence.processMedia" ref="actions" :file="outputFile" :src="previewUrl" :disabled="processingDisabled" />
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onScopeDispose, reactive, ref, watch } from "vue";
 import { ElButton, ElCard, ElSelect, ElOption, ElOptionGroup, ElLoading, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { IconCameraAi, IconSparkles, IconArrowUp, IconPlayerStop, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeMediaModel, type NodeVideoRequest, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
-import { useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
+import { useDatabaseGeneration, useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
 import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
 import promptInput from "@toonflow/node-shared/promptInput";
 import videoPlayer from "@toonflow/node-video/videoPlayer";
 import videoActions from "@toonflow/node-video/videoActions";
 import referenceItem from "@toonflow/node-shared/referenceItem";
 import mediaHistory from "@toonflow/node-shared/mediaHistory";
+import databaseMediaOutput from "@toonflow/node-shared/databaseMediaOutput";
 import mediaPrice from "@toonflow/node-shared/mediaPrice";
+import databaseConfig from "./components/databaseConfig.vue";
 import generationSettings from "./components/generationSettings.vue";
 
 defineOptions({
@@ -124,18 +137,20 @@ defineOptions({
   ] satisfies NodeHandle[],
 });
 const vLoading = ElLoading.directive;
-const { id, node, nodeProps, nodeEvent, outputs, files, ai, updateNodeInternals } = useNode({
+const { id, node, nodeProps, nodeEvent, outputs, files, ai, persistence, updateNodeInternals } = useNode({
   label: "视频生成",
 });
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
 const data = computed(() => node.data as { prompt: string; promptModel: PromptModel; model: string; duration?: number; resolution: string; ratio: string; mode: string; generateAudio: boolean });
-data.value.prompt ??= "";
-data.value.promptModel ??= [];
-data.value.model ??= "";
-data.value.resolution ??= "";
-data.value.mode ??= "";
-data.value.generateAudio ??= true;
-data.value.ratio ??= "9:16";
+if (!persistence) {
+  data.value.prompt ??= "";
+  data.value.promptModel ??= [];
+  data.value.model ??= "";
+  data.value.resolution ??= "";
+  data.value.mode ??= "";
+  data.value.generateAudio ??= true;
+  data.value.ratio ??= "9:16";
+}
 const { refList, referenceMentions, setReferencePreview, removeReference } = useNodeReferences();
 const models = ref<NodeMediaModel[]>([]);
 const modelsLoading = ref(false);
@@ -148,7 +163,10 @@ const actions = ref<InstanceType<typeof videoActions>>();
 const videoWidth = ref(0);
 let generationController: AbortController | undefined;
 const generationState = useNodeGeneration(outputs, () => generationController?.abort());
-const { generating } = generationState;
+const databaseGeneration = persistence ? reactive(useDatabaseGeneration(id, persistence)) : undefined;
+const generating = computed(() => databaseGeneration ? databaseGeneration.generating : generationState.generating.value);
+const processingDisabled = computed(() => generating.value || deleting.value || uploading.value || !!player.value?.capturing
+  || !!databaseGeneration?.sending || !!databaseGeneration?.unknown);
 let generation: Promise<void> | undefined;
 let modelsRequest: Promise<void> | undefined;
 // ACT: 供应商未声明视频比例范围，沿用界面的通用比例，具体支持范围由供应商校验。
@@ -236,12 +254,19 @@ const generationInput = computed<Omit<NodeVideoRequest, "directory"> | undefined
   };
 });
 const outputFile = computed(() => outputs.value.video?.dataType === "VIDEO" ? outputs.value.video.value : undefined);
+const downloadName = computed(() => {
+  const file = outputFile.value;
+  if (!file) return undefined;
+  if (!persistence) return file.url.split(/[\\/]/).at(-1);
+  return `${file.assetId}.${file.mimeType === "video/webm" ? "webm" : "mp4"}`;
+});
 const previewUrl = files.useFileUrl(
   outputFile,
   (error) => showNodeError(error, "视频读取失败")
 );
 
 onMounted(() => {
+  if (persistence) return;
   window.addEventListener("toonflow:plugin-installed", refreshProviderModels);
   window.addEventListener("toonflow:provider-config-changed", refreshProviderModels);
   void loadModels().catch(error => { if (!disposed) showNodeError(error, "模型读取失败"); });
@@ -306,6 +331,7 @@ function loadModels() {
 }
 
 async function startGeneration() {
+  if (persistence) throw new Error("数据库视频请通过持久任务入口生成");
   const choice = selectedModel.value;
   const input = generationInput.value;
   if (generating.value) throw new Error("视频正在生成，请等待完成");
@@ -338,9 +364,11 @@ async function startGeneration() {
 }
 
 nodeEvent.on("save", (reason) => {
+  if (persistence) return;
   if (reason === "reload" && (generating.value || uploading.value || deleting.value)) throw new Error("视频处理中，请完成后再刷新节点");
 });
 nodeEvent.on("delete", async () => {
+  if (persistence) return;
   if (uploading.value) throw new Error("视频正在替换，请稍后删除节点");
   deleting.value = true;
   generationController?.abort();
@@ -452,6 +480,7 @@ nodeTools.register({
 </script>
 
 <style scoped lang="scss">
+.generationStatus { padding: 6px 4px; font-size: 12px; color: var(--el-text-color-secondary); }
 .videoContent {
   position: relative;
   display: grid;

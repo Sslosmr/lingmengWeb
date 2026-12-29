@@ -36,7 +36,7 @@
           </div>
         </el-popover>
       </div>
-      <el-dropdown class="captureMenu" trigger="click" placement="top-end" :disabled="!ready || capturing" @visibleChange="captureMenuVisible = $event" @command="captureFrame">
+      <el-dropdown v-if="captureEnabled" class="captureMenu" trigger="click" placement="top-end" :disabled="!ready || capturing" @visibleChange="captureMenuVisible = $event" @command="captureFrame">
         <el-button class="playerButton" text circle :icon="IconPhotoScan" :loading="capturing" :disabled="!ready || capturing" :aria-expanded="captureMenuVisible" aria-label="截取视频帧" title="截取视频帧" />
         <template #dropdown>
           <el-dropdown-menu>
@@ -55,9 +55,10 @@ import { inject, onBeforeUnmount, ref, watch } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElDropdown, ElDropdownMenu, ElDropdownItem, ElMessage, ElPopover, ElSlider } from "element-plus";
 import { IconPlayerPlay, IconPlayerPause, IconVolume, IconVolumeOff, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
-import { useNodeFiles } from "@toonflow/nodes-scaffold/runtime";
+import { useNodeFiles, useNodePersistence } from "@toonflow/nodes-scaffold/runtime";
+import { useMediaDerivation } from "@toonflow/node-shared/useMediaDerivation";
 
-const { src, label = "节点视频" } = defineProps<{ src: string; label?: string }>();
+const { src, label = "节点视频", captureEnabled = true } = defineProps<{ src: string; label?: string; captureEnabled?: boolean }>();
 const emit = defineEmits<{ loadedmetadata: [event: Event] }>();
 const video = ref<HTMLVideoElement>();
 const fullscreen = ref(false);
@@ -74,6 +75,8 @@ const captureMenuVisible = ref(false);
 const { node } = useNode();
 const { addNodes, findNode, getNodes, nodeTypes } = useVueFlow();
 const files = useNodeFiles();
+const persistence = useNodePersistence();
+const derivation = useMediaDerivation();
 const getCanvas = inject<(() => { id: string } | undefined) | undefined>("canvas", undefined);
 let captureController: AbortController | undefined;
 
@@ -201,6 +204,7 @@ function loadFrame(source: HTMLVideoElement, time: number, signal: AbortSignal) 
 }
 
 async function captureFrame(command: "current" | "first" | "last") {
+  if (!captureEnabled) return;
   if (!video.value || !ready.value || capturing.value) return;
   if (!nodeTypes?.value?.["remote-imageNode"]) return void ElMessage.error("请先启用图片节点插件");
   capturing.value = true;
@@ -211,6 +215,7 @@ async function captureFrame(command: "current" | "first" | "last") {
   let committed = false;
   let workspace: ReturnType<typeof files.getWorkspaceFiles> | undefined;
   try {
+    const assetId = node.data.outputs?.video?.value?.assetId;
     let source = video.value;
     if (command !== "current") {
       frameVideo = document.createElement("video");
@@ -232,6 +237,14 @@ async function captureFrame(command: "current" | "first" | "last") {
     const frameLabel = { current: "当前帧", first: "首帧", last: "尾帧" }[command];
     const name = `${node.data.label || label} · ${frameLabel}`;
     if (findNode(node.id) !== node) throw new Error("画布节点已变化，请重新截帧");
+    if (persistence) {
+      if (!assetId) throw new Error("来源视频缺少资源身份");
+      await derivation.save({ nodeId: node.id, outputKey: "video", assetId }, [{ label: name, width: canvas.width, height: canvas.height }],
+        () => Promise.resolve(new File([blob], "frame.png", { type: "image/png" })), { signal: controller.signal });
+      committed = true;
+      ElMessage.success("已截取为图片节点");
+      return;
+    }
     workspace = files.getWorkspaceFiles();
     uploadStarted = true;
     const path = await files.uploadFile(id, new File([blob], "frame.png", { type: "image/png" }));

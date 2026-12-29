@@ -57,16 +57,20 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElMessage } from "element-plus";
 import { IconBrush, IconEraser, IconSquare, IconCircle, IconTypography, IconArrowBackUp, IconArrowForwardUp, IconTrash, IconCheck, IconX } from "@tabler/icons-vue";
-import { uploadNodeFile, useNodeFiles } from "@toonflow/nodes-scaffold/runtime";
+import { uploadNodeFile, useNodeFiles, useNodePersistence } from "@toonflow/nodes-scaffold/runtime";
+import type { ImageConfig } from "@toonflow/nodes-scaffold/nodePersistence";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
+import { useMediaDerivation } from "@toonflow/node-shared/useMediaDerivation";
 import { useImageVariationNode } from "../useImageVariationNode";
 import { buildInpaintPrompt, type InpaintDraftInput } from "../imageInpaint";
 
-const props = defineProps<{ src: string; alt: string; toolbarTarget?: HTMLElement; disabled?: boolean }>();
+const props = defineProps<{ src: string; alt: string; sourceAssetId?: string; toolbarTarget?: HTMLElement; disabled?: boolean }>();
 const emit = defineEmits<{ load: [event: Event]; error: [event: Event] }>();
 const { node } = useNode();
 const { addNodes, addEdges, findNode, getNodes, nodeTypes } = useVueFlow();
 const files = useNodeFiles();
+const persistence = useNodePersistence();
+const derivation = useMediaDerivation();
 const createVariation = useImageVariationNode();
 const getCanvas = inject<(() => { id: string } | undefined) | undefined>("canvas", undefined);
 const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("batchCanvasHistory", action => action());
@@ -111,11 +115,12 @@ function cancel() {
   textDraft.value = undefined;
   cancelStroke();
 }
-watch(() => props.src, cancel, { flush: "sync" });
+watch([() => props.src, () => props.sourceAssetId], cancel, { flush: "sync" });
 watch(() => getCanvas?.()?.id, cancel, { flush: "sync" });
 onBeforeUnmount(cancel);
 
 async function start(value: "inpaint" | "mark") {
+  if (persistence && value === "inpaint" && (!persistence.createImageVariation || !props.sourceAssetId)) return;
   const image = sourceImage.value;
   if (props.disabled || busy.value || !image?.complete || !image.naturalWidth) return;
   cancel();
@@ -310,14 +315,24 @@ async function saveMark() {
   let workspace: ReturnType<typeof files.getWorkspaceFiles> | undefined;
   let committed = false;
   try {
-    workspace = files.getWorkspaceFiles();
+    if (!persistence) workspace = files.getWorkspaceFiles();
+    const assetId = node.data.outputs?.image?.value?.assetId;
     const { canvas, context } = createCanvas();
+    const { width, height } = canvas;
     context.drawImage(sourceImage.value!, 0, 0);
     context.drawImage(paintCanvas.value!, 0, 0);
     const file = await toFile(canvas);
     canvas.width = canvas.height = 0;
     controller.signal.throwIfAborted();
-    const path = await uploadNodeFile(workspace, id, file);
+    if (persistence) {
+      if (!assetId) throw new Error("来源图片缺少资源身份");
+      await derivation.save({ nodeId: node.id, outputKey: "image", assetId }, [{ label: `${node.data.label || "图片"} - 标记`, width, height }],
+        () => Promise.resolve(file), { linkSource: true, signal: controller.signal });
+      committed = true;
+      cancel();
+      return;
+    }
+    const path = await uploadNodeFile(workspace!, id, file);
     controller.signal.throwIfAborted();
     if (findNode(node.id) !== node || !nodeTypes?.value?.["remote-imageNode"]) throw new Error("画布节点已变化，请重新保存");
     const x = node.computedPosition.x + node.dimensions.width + 80;
@@ -349,7 +364,9 @@ async function createInpaint(input: InpaintDraftInput, signal: AbortSignal) {
   if (!nodeTypes?.value?.["remote-imageGenerationNode"]) throw new Error("请先启用图片生成节点插件");
   const layer = paintCanvas.value;
   if (!layer || !layer.getContext("2d")?.getImageData(0, 0, layer.width, layer.height).data.some((value, index) => index % 4 === 3 && value)) throw new Error("请先涂抹需要重绘的区域");
-  const workspace = files.getWorkspaceFiles();
+  const sourceAssetId = props.sourceAssetId;
+  const config = node.data.databaseConfig as ImageConfig | undefined;
+  const workspace = persistence ? undefined : files.getWorkspaceFiles();
   const controller = operation = new AbortController();
   const requestSignal = AbortSignal.any([signal, controller.signal]);
   const nodeId = crypto.randomUUID();
@@ -362,20 +379,40 @@ async function createInpaint(input: InpaintDraftInput, signal: AbortSignal) {
     canvas = drawing.canvas;
     const context = drawing.context;
     context.drawImage(sourceImage.value!, 0, 0);
-    const original = await uploadNodeFile(workspace, nodeId, await toFile(canvas));
+    const original = await toFile(canvas);
     requestSignal.throwIfAborted();
     context.globalAlpha = 0.55;
     context.drawImage(layer, 0, 0);
     context.globalAlpha = 1;
-    const guide = await uploadNodeFile(workspace, nodeId, await toFile(canvas));
+    const guide = await toFile(canvas);
     requestSignal.throwIfAborted();
-    const mask = await uploadNodeFile(workspace, nodeId, await toFile(layer));
+    const mask = await toFile(layer);
+    requestSignal.throwIfAborted();
+    if (!workspace) {
+      const models = await persistence!.listModels();
+      const choice = models.find(item => item.providerId === config?.model?.providerId && item.modelId === config?.model?.modelId) ?? models[0];
+      const square = drawing.canvas.width === drawing.canvas.height;
+      const sizes = choice?.imageSizes.filter(value => value !== "768sq" || square) ?? [];
+      const currentSize = config?.size ?? "";
+      const size = sizes.includes(currentSize) ? currentSize : sizes[0] ?? "";
+      // ACT: FLUX 的 auto 跟随第一张参考图的比例，发布时再恢复精确原图尺寸。
+      const ratio = choice?.imageRatios.includes("auto") ? "auto" : choice?.imageRatios[0] ?? "";
+      const result = await createVariation({ label: "局部重绘", nodeId, sourceAssetId, prompt: input.prompt, model: "", size, ratio,
+        databaseModel: choice && { providerId: choice.providerId, modelId: choice.modelId }, inpaintFiles: { original, guide, mask } }, requestSignal);
+      cancel();
+      return result;
+    }
+    const uploaded = [];
+    for (const file of [original, guide, mask]) {
+      requestSignal.throwIfAborted();
+      uploaded.push(await uploadNodeFile(workspace, nodeId, file));
+    }
     requestSignal.throwIfAborted();
     // ACT: 编辑素材放入子目录，避免混入只扫描节点目录顶层的生成历史。
     const directory = `assets/${nodeId}/inpaint`;
     await workspace.mkdir(directory);
-    const paths = [original, guide, mask].map(path => `${directory}/${path.split("/").at(-1)}`);
-    for (const [index, path] of [original, guide, mask].entries()) {
+    const paths = uploaded.map(path => `${directory}/${path.split("/").at(-1)}`);
+    for (const [index, path] of uploaded.entries()) {
       requestSignal.throwIfAborted();
       await workspace.rename(path, paths[index]!);
     }
@@ -391,7 +428,7 @@ async function createInpaint(input: InpaintDraftInput, signal: AbortSignal) {
     return result;
   } finally {
     if (canvas) canvas.width = canvas.height = 0;
-    if (!committed) await workspace.remove(`assets/${nodeId}`, true).catch(error => {
+    if (workspace && !committed) await workspace.remove(`assets/${nodeId}`, true).catch(error => {
       if (error?.response?.data?.data?.code !== "ENOENT") showNodeError(error, "重绘临时文件清理失败");
     });
     operation = undefined;

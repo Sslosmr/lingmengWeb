@@ -1,4 +1,5 @@
-import { computed, getCurrentInstance, inject, readonly, ref, type Component, type Ref } from "vue";
+import { computed, getCurrentInstance, inject, onScopeDispose, readonly, ref, type Component, type Ref } from "vue";
+import { useNodePersistence } from "./nodePersistence";
 import { useNode as useFlowNode, useVueFlow } from "@vue-flow/core";
 import { isTypeCompatible, type NodeData, type NodeHandle } from "./connection";
 import { isNodeOutput, type NodeOutputs } from "./values";
@@ -19,6 +20,7 @@ export type NodeOptions<T extends NodeOutputs = NodeOutputs> = {
 
 export function useNode<T extends NodeOutputs = NodeOutputs>(options: NodeOptions<T> = {}) {
   const { id, node } = useFlowNode<NodeData>();
+  const persistence = useNodePersistence();
   const documentContext = inject<NodeDocumentContext | undefined>("nodeDocument", undefined);
   const getNodeConfig = inject<((nodeType: string) => Record<string, unknown>) | undefined>("nodeConfig", undefined);
   const config = computed(() => readonly(getNodeConfig?.(node.type ?? "") ?? {}));
@@ -26,6 +28,8 @@ export function useNode<T extends NodeOutputs = NodeOutputs>(options: NodeOption
   const { updateNodeInternals } = useVueFlow();
   const defaults = getCurrentInstance()?.type as Pick<NodeOptions, "handles" | "icon"> | undefined;
   const handles = ref<NodeHandle[]>(options.handles ?? structuredClone(defaults?.handles ?? []));
+  if (persistence) handles.value = (node.data.handles ?? []).map(handle => ({ ...handle,
+    dataType: Array.isArray(handle.dataType) ? [...handle.dataType] : handle.dataType }));
   const savedOutputs = Object.fromEntries(Object.entries(node.data.outputs ?? {}).filter(([handleId, output]) => {
     const handle = handles.value.find(item => item.type === "source" && item.id === handleId);
     const defaultOutput = options.outputs?.[handleId];
@@ -33,6 +37,10 @@ export function useNode<T extends NodeOutputs = NodeOutputs>(options: NodeOption
       && (!defaultOutput || defaultOutput.dataType === output.dataType);
   }));
   const outputs = ref({ ...options.outputs, ...savedOutputs }) as Ref<T>;
+  if (persistence) onScopeDispose(persistence.subscribeOutputs(id, next => {
+    outputs.value = { ...options.outputs, ...next } as T;
+    node.data.outputs = outputs.value;
+  }));
   const nodeProps = computed(() => ({
     previewReady: previewReady.value,
     label: node.data.label ?? options.label,
@@ -44,6 +52,7 @@ export function useNode<T extends NodeOutputs = NodeOutputs>(options: NodeOption
   const { getWorkspaceFiles, uploadFile, removeNodeFiles, useFileUrl } = useNodeFiles();
 
   return {
+    persistence,
     id,
     node,
     config,

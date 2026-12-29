@@ -10,7 +10,7 @@
   <panel class="canvasControlsPanel" position="bottom-left">
     <el-card class="canvasControlsCard" shadow="never" :bodyStyle="{ padding: '3px 6px' }">
       <div class="canvasControls">
-        <el-tooltip :showArrow="false" :content="assetsVisible ? '关闭素材库' : '打开素材库'" placement="top" :hideAfter="0" :enterable="false" :triggerKeys="[]">
+        <el-tooltip v-if="directory" :showArrow="false" :content="assetsVisible ? '关闭素材库' : '打开素材库'" placement="top" :hideAfter="0" :enterable="false" :triggerKeys="[]">
           <el-button
             class="toolButton"
             text
@@ -31,7 +31,7 @@
                 </el-button>
               </template>
               <div class="zoomMenu">
-                <el-button class="zoomAction" style="width: 100%" text @click="undoArrange">撤销整理</el-button>
+                <el-button class="zoomAction" style="width: 100%" text :disabled="disabled || arranging" @click="undoArrange">撤销整理</el-button>
               </div>
             </el-popover>
           </span>
@@ -95,7 +95,7 @@
               <div class="zoomMenu">
                 <el-input-number
                   class="zoomInput"
-                  :model-value="zoomPercent"
+                  :modelValue="zoomPercent"
                   :min="20"
                   :max="800"
                   :controls="false"
@@ -127,6 +127,8 @@ const props = defineProps<{
   canvasId: string;
   directory: string | undefined;
   batchHistory: (action: () => Promise<void>) => Promise<void>;
+  disabled?: boolean;
+  savePositions?: (positions: { id: string; position: XYPosition }[]) => Promise<void>;
 }>();
 const snapEnabled = defineModel<boolean>("snapEnabled", { required: true });
 const showEdges = defineModel<boolean>("showEdges", { required: true });
@@ -144,7 +146,8 @@ const canArrange = computed(() => {
   const nodes = getNodes.value.filter((node) => !node.parentNode);
   return (
     !!props.canvasId &&
-    !!props.directory &&
+    (!!props.directory || !!props.savePositions) &&
+    !props.disabled &&
     !arranging.value &&
     nodes.length > 0 &&
     nodes.every((node) => node.dimensions.width > 0 && node.dimensions.height > 0)
@@ -174,7 +177,7 @@ async function arrangeNodes() {
   arranging.value = true;
   try {
     await props.batchHistory(async () => {
-      const { snapshot, arrangedNodeIds } = await arrangeCanvas(flow, controller.signal);
+      const { snapshot, arrangedNodeIds } = await arrangeCanvas(flow, controller.signal, props.savePositions);
       controller.signal.throwIfAborted();
       if (!arrangedNodeIds.length) return;
       layoutSnapshot.value = snapshot;
@@ -190,19 +193,20 @@ async function arrangeNodes() {
 
 async function undoArrange() {
   const snapshot = layoutSnapshot.value;
-  if (!snapshot) return;
+  if (!snapshot || props.disabled || arranging.value) return;
+  arranging.value = true;
   try {
     await props.batchHistory(async () => {
       const nodeIds = new Set(getNodes.value.map((node) => node.id));
-      snapshot.forEach(({ id, position }) => {
-        if (nodeIds.has(id)) updateNode(id, { position });
-      });
+      const positions = snapshot.filter(({ id }) => nodeIds.has(id));
+      if (props.savePositions) await props.savePositions(positions);
+      else positions.forEach(({ id, position }) => updateNode(id, { position }));
       layoutSnapshot.value = undefined;
       undoPopoverVisible.value = false;
     });
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "撤销整理失败");
-  }
+  } finally { arranging.value = false; }
 }
 </script>
 

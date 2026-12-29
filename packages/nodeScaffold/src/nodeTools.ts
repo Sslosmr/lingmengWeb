@@ -2,6 +2,7 @@ import { getCurrentScope, onScopeDispose } from "vue";
 import { z } from "zod";
 import { useNodeId, useVueFlow } from "@vue-flow/core";
 import type { NodeToolInfo, NodeToolsContext } from "@toonflow/tools-scaffold/runtime";
+import { useNodePersistence } from "./nodePersistence";
 
 export { z };
 export type { NodeToolCall, NodeToolInfo, NodeToolsContext } from "@toonflow/tools-scaffold/runtime";
@@ -78,6 +79,7 @@ function getRegistry(flow: ReturnType<typeof useVueFlow>) {
 
 export const nodeTools = {
   register<Schema extends z.ZodType>(definition: NodeToolDefinition<Schema>) {
+    if (useNodePersistence()) return;
     if (!getCurrentScope()) throw new Error("请在节点 setup 中注册 nodeTools");
     const nodeId = useNodeId();
     if (!nodeId) throw new Error("当前组件不属于画布节点");

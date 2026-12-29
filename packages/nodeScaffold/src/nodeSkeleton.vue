@@ -15,10 +15,10 @@
       <template #dropdown>
         <el-dropdown-menu>
           <el-dropdown-item v-if="assetOutputs.length && saveNodeToAssets" command="saveAsset" :icon="IconFolderPlus">保存到素材库</el-dropdown-item>
-          <el-dropdown-item :divided="!!(assetOutputs.length && saveNodeToAssets)" command="copy" :icon="IconCopy">复制节点</el-dropdown-item>
-          <el-dropdown-item command="duplicate" :icon="IconCopyPlus">创建副本</el-dropdown-item>
+          <el-dropdown-item v-if="!persistence" :divided="!!(assetOutputs.length && saveNodeToAssets)" command="copy" :icon="IconCopy">复制节点</el-dropdown-item>
+          <el-dropdown-item v-if="!persistence" command="duplicate" :icon="IconCopyPlus">创建副本</el-dropdown-item>
           <el-dropdown-item command="delete" :icon="IconTrash">删除节点</el-dropdown-item>
-          <el-dropdown-item divided command="clipboard" :icon="IconCopy" :disabled="!copyNodeToClipboard || copyingToClipboard">
+          <el-dropdown-item v-if="!persistence" divided command="clipboard" :icon="IconCopy" :disabled="!copyNodeToClipboard || copyingToClipboard">
             复制到剪贴板
           </el-dropdown-item>
         </el-dropdown-menu>
@@ -36,6 +36,7 @@
       <slot name="top">
         <el-card class="mediaToolbar" shadow="never" :bodyStyle="{ padding: '6px' }">
           <el-button
+            v-if="!persistence"
             :icon="IconFolderPlus"
             :disabled="!assetOutputs.length || !saveNodeToAssets"
             text
@@ -97,7 +98,7 @@
         @blur="saveLabel" />
       <span
         v-else
-        class="labelText"
+        class="labelText nodrag nopan"
         tabindex="0"
         :title="`${label}（双击编辑名称）`"
         @dblclick.stop="editLabel"
@@ -106,6 +107,7 @@
       </span>
       <div class="nodeActions nodrag nopan" @pointerdown.stop @mousedown.stop @dblclick.stop>
         <el-button
+          v-if="!persistence"
           :icon="IconRefresh"
           :loading="loading || reloading"
           :disabled="loading || !reloadRemoteNode"
@@ -183,6 +185,7 @@ import { useNodeEvent } from "./nodeEvent";
 import type { NodeConnectionFeedback, NodeData, NodeHandle } from "./connection";
 import type { NodeOutput } from "./values";
 import type { NodeDocumentContext } from "./nodeDocument";
+import { useNodePersistence } from "./nodePersistence";
 
 defineOptions({ inheritAttrs: false });
 
@@ -219,6 +222,7 @@ const handleGroups = computed(() => [
 ]);
 const cardHeight = computed(() => Math.max(100, ...handleGroups.value.map((group) => (group.items.length + 1) * 44)));
 const { id: nodeId, node } = useNode();
+const persistence = useNodePersistence();
 const documentContext = inject<NodeDocumentContext | undefined>("nodeDocument", undefined);
 const documentTarget = computed(() => documentContext?.targets.get(nodeId));
 const skeletonElement = ref<HTMLElement>();
@@ -399,6 +403,7 @@ async function deleteNode() {
   if (deleting.value) return;
   deleting.value = true;
   try {
+    if (persistence) { await persistence.removeNode(nodeId); return; }
     await nodeEvent.emit("delete");
     removeNodes(nodeId);
   } catch (error) {
@@ -424,6 +429,7 @@ const assetOutputs = computed(() =>
 );
 
 async function handleCommand(command: string) {
+  if (persistence && command !== "delete") return;
   if (command === "saveAsset") saveNodeToAssets?.(props.label, assetOutputs.value);
   if (command === "clipboard" && copyNodeToClipboard && !copyingToClipboard.value) {
     copyingToClipboard.value = true;
@@ -489,7 +495,8 @@ async function editLabel() {
 function saveLabel() {
   if (!editingLabel.value) return;
   const label = labelDraft.value.trim();
-  if (label) node.data.label = label;
+  if (label && persistence) void persistence.renameNode(nodeId, label).catch(error => ElMessage.error(error.message));
+  else if (label) node.data.label = label;
   editingLabel.value = false;
 }
 
@@ -548,6 +555,7 @@ watchEffect(() => {
 watchEffect(() => {
   if (props.loading) return;
   // 输出由 node 持有，画布仅共享当前值；不使用 JSON 比较或触发端口重测。
+  if (persistence) return;
   node.data.outputs = props.outputs;
 });
 // 比较内容，避免内联数组的新引用触发渲染循环。

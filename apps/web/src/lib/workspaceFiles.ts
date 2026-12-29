@@ -27,6 +27,7 @@ function invalidateUrls(directory: string, path: string) {
 export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | undefined>) {
   const workspace = directory === undefined ? useWorkspaceStore() : undefined;
   function getDirectory() {
+    if (workspace?.project?.mode === "database") throw new Error("数据库项目不提供工作区文件能力");
     const path = directory === undefined ? workspace?.project?.directory : toValue(directory);
     if (!path) throw new Error("请先选择工作目录");
     return path;

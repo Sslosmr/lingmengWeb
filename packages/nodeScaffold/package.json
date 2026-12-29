@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./nodePersistence": "./src/nodePersistence.ts",
     ".": "./index.ts",
     "./runtime": "./src/runtime.ts",
     "./nodeSkeleton": "./src/nodeSkeleton.vue",

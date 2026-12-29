@@ -6,16 +6,19 @@
     :bottomWidth="440"
     topWidth="max-content"
     :downloadUrl="previewUrl"
-    :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
+    :downloadName="downloadName"
     :fullscreenVisible="false"
     style="width: 360px">
     <template #topActions>
-      <el-button :icon="IconScissors" :disabled="!previewUrl || uploading || actions?.processing" text title="截取音频" aria-label="截取音频" @click.stop="actions?.open('clip')">截取</el-button>
-      <el-button :icon="IconGauge" :disabled="!previewUrl || uploading || actions?.processing" text title="音频变速" aria-label="音频变速" @click.stop="actions?.open('speed')">变速</el-button>
+      <musicEditMenu v-if="persistence" :disabled="!outputFile || uploading || uploadPending || actions?.processing" />
+      <template v-if="!persistence || persistence.processMedia">
+        <el-button :icon="IconScissors" :disabled="!previewUrl || uploading || uploadPending || actions?.processing" text title="截取音频" aria-label="截取音频" @click.stop="actions?.open('clip')">截取</el-button>
+        <el-button :icon="IconGauge" :disabled="!previewUrl || uploading || uploadPending || actions?.processing" text title="音频变速" aria-label="音频变速" @click.stop="actions?.open('speed')">变速</el-button>
+      </template>
       <el-button
         :icon="IconTransfer"
         :loading="uploading"
-        :disabled="actions?.processing"
+        :disabled="actions?.processing || uploadPending"
         text
         title="替换音频"
         aria-label="替换音频"
@@ -27,13 +30,15 @@
         ref="player"
         class="audioPreview"
         :src="previewUrl"
+        :boundedWaveform="!!persistence"
         @loadedmetadata="updateNodeInternals" />
-      <input ref="fileInput" class="fileInput" type="file" accept="audio/*" aria-label="选择音频" :disabled="uploading || actions?.processing" @change="uploadAudio" />
+      <input ref="fileInput" class="fileInput" type="file" :accept="persistence ? '.mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4' : 'audio/*'" aria-label="选择音频" :disabled="uploading || actions?.processing || uploadPending" @change="uploadAudio" />
       <el-button
         v-if="!outputs.audio"
         class="uploadButton"
         text
         :loading="uploading"
+        :disabled="uploadPending"
         title="上传音频"
         aria-label="上传音频"
         @dblclick.stop
@@ -41,25 +46,33 @@
         <icon-upload v-if="!uploading" :size="48" stroke="1.5" />
       </el-button>
     </div>
+    <p v-if="persistence" class="mediaLimits">MP3、PCM WAV 或 AAC M4A，最大 100 MiB、60 分钟</p>
+    <div v-if="persistence && ['unknown', 'ready'].includes(uploadState.status)" class="uploadState" role="alert">
+      <span>{{ uploadState.error || '音频已上传，尚未绑定节点' }}</span>
+      <el-button :loading="uploading" @click="retryUpload">{{ uploadState.status === 'unknown' ? '核实原上传' : '重新绑定上传音频' }}</el-button>
+      <el-button v-if="uploadState.status === 'ready'" :disabled="uploading" @click="discardUpload">保留当前音频</el-button>
+    </div>
     <template v-if="actions?.mode === 'speed'" #bottom><div ref="speedTarget" /></template>
   </nodeSkeleton>
-  <audioActions ref="actions" :file="outputFile" :src="previewUrl" :target="speedTarget" :disabled="uploading" @pause="player?.pause()" />
+  <audioActions v-if="!persistence || persistence.processMedia" ref="actions" :file="outputFile" :src="previewUrl" :target="speedTarget" :disabled="uploading || uploadPending" @pause="player?.pause()" />
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref } from "vue";
 import { IconMusic, IconUpload, IconTransfer, IconScissors, IconGauge } from "@tabler/icons-vue";
 import { ElButton, ElMessage } from "element-plus";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import audioPlayer from "./components/audioPlayer.vue";
 import audioActions from "./components/audioActions.vue";
+import musicEditMenu from "./components/musicEditMenu.vue";
+import type { AssetUploadState } from "@toonflow/nodes-scaffold/nodePersistence";
 
 defineOptions({
   inheritAttrs: false,
   icon: IconMusic,
   handles: [{ id: "audio", type: "source", dataType: "AUDIO", label: "音频输出" }] satisfies NodeHandle[],
 });
-const { node, nodeProps, outputs, nodeEvent, files, updateNodeInternals } = useNode({
+const { id, node, nodeProps, outputs, nodeEvent, files, updateNodeInternals, persistence } = useNode({
   label: "音频",
 });
 const fileInput = ref<HTMLInputElement>();
@@ -67,8 +80,18 @@ const uploading = ref(false);
 const player = ref<InstanceType<typeof audioPlayer>>();
 const actions = ref<InstanceType<typeof audioActions>>();
 const speedTarget = ref<HTMLElement>();
+const uploadState = ref<AssetUploadState>({ status: "idle", error: "" });
+const uploadPending = computed(() => uploadState.value.status !== "idle");
+if (persistence) onScopeDispose(persistence.subscribeAssetUpload(id, state => { uploadState.value = state; }));
 
 const outputFile = computed(() => outputs.value.audio?.dataType === "AUDIO" ? outputs.value.audio.value : undefined);
+const downloadName = computed(() => {
+  const file = outputFile.value;
+  if (!file) return undefined;
+  if (!persistence) return file.url.split(/[\\/]/).at(-1);
+  const extension = file.mimeType === "audio/mpeg" ? "mp3" : file.mimeType === "audio/mp4" ? "m4a" : "wav";
+  return `${file.assetId}.${extension}`;
+});
 const previewUrl = files.useFileUrl(
   outputFile,
   (error) => showError(error, "音频读取失败")
@@ -79,6 +102,7 @@ nodeEvent.on("save", reason => {
   if (reason === "reload" && actions.value?.processing) throw new Error("音频处理中，请完成或取消后再刷新节点");
 });
 nodeEvent.on("delete", async () => {
+  if (persistence) return;
   if (uploading.value) throw new Error("音频上传中，请稍后删除节点");
   uploading.value = true;
   try {
@@ -97,6 +121,7 @@ nodeTools.register({
     mimeType: z.string().regex(/^audio\/[a-zA-Z0-9.+-]+$/),
   }),
   async execute({ path, mimeType }, { signal }) {
+    if (persistence) throw new Error("数据库音频须通过素材上传和输出绑定保存");
     signal?.throwIfAborted();
     if (uploading.value || actions.value?.processing) throw new Error("音频处理中，请稍后重试");
     uploading.value = true;
@@ -116,11 +141,13 @@ async function uploadAudio(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
-  if (!file || uploading.value || actions.value?.processing) return;
+  if (!file || uploading.value || actions.value?.processing || uploadPending.value) return;
   if (!file.type.startsWith("audio/")) return void ElMessage.error("请选择音频文件");
+  if (persistence && !["audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave", "audio/mp4", "audio/x-m4a"].includes(file.type)) return void ElMessage.error("仅支持 MP3、WAV 和 M4A 音频");
   if (!file.size || file.size > 100 * 1024 * 1024) return void ElMessage.error("音频不能为空且不能超过 100 MB");
   uploading.value = true;
   try {
+    if (persistence) { await persistence.uploadAsset(id, "audio", file); return; }
     const url = await files.uploadFile(file);
     // ACT: 复制节点可能仍引用旧音频，替换输出不删除共享文件。
     outputs.value.audio = { dataType: "AUDIO", value: { url, mimeType: file.type } };
@@ -131,6 +158,19 @@ async function uploadAudio(event: Event) {
   }
 }
 
+async function retryUpload() {
+  if (!persistence || uploading.value) return;
+  uploading.value = true;
+  try { await persistence.retryAssetUpload(id); }
+  catch (error) { showError(error, "音频保存失败"); }
+  finally { uploading.value = false; }
+}
+
+function discardUpload() {
+  try { persistence?.discardAssetUpload(id); }
+  catch (error) { showError(error, "请先处理音频绑定草稿"); }
+}
+
 function showError(error: unknown, fallback: string) {
   const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
   ElMessage.error(message || (error instanceof Error ? error.message : fallback));
@@ -138,6 +178,9 @@ function showError(error: unknown, fallback: string) {
 </script>
 
 <style scoped lang="scss">
+.mediaLimits { margin: 6px 0; font-size: 11px; color: var(--el-text-color-secondary); }
+.uploadState { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--el-color-warning); }
+
 .audioContent {
   position: relative;
   min-height: 144px;

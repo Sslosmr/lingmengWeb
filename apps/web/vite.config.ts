@@ -13,7 +13,11 @@ export default defineConfig({
     "import.meta.env.appVersion": JSON.stringify(desktopConfig.app.version),
   },
   server: {
+    host: "127.0.0.1",
+    port: 5173,
+    strictPort: true,
     proxy: {
+      "/api/v2": { target: "http://127.0.0.1:8000", changeOrigin: false },
       "/mcp": { target: "http://127.0.0.1:3000", changeOrigin: false },
       "/a2a": { target: "http://127.0.0.1:3000", changeOrigin: false },
       "/api": {

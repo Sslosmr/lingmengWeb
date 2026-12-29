@@ -6,7 +6,7 @@
     "./browserCapabilities": "./src/lib/browserCapabilities.ts"
   },
   "scripts": {
-    "dev": "vite --host",
+    "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc"
@@ -51,6 +51,7 @@
     "dockview-vue": "5.2.0",
     "dompurify": "3.4.16",
     "element-plus": "^2.14.5",
+    "eventsource-parser": "3.1.1",
     "jsqr": "1.4.0",
     "lodash-es": "^4.18.1",
     "marked": "18.0.13",

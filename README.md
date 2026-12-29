@@ -1,3 +1,54 @@
+# 灵梦 · LingMeng Web
+
+灵梦的配套前端，基于 [ToonFlow](https://github.com/HBAI-Ltd/Toonflow-app/tree/d2e94aca7b59659ff6b4ca15f03cf134ec7f0e1d) 的 Vue Flow 画布和节点插件改造。配套后端仓库名为 **lingmeng**，包含 FastAPI、LangGraph、项目知识库、评测报告和《深井焰痕》分镜案例。
+
+## 运行灵梦
+
+按后端仓库的 `docs/localSetup.md` 启动 PostgreSQL 与 FastAPI。前端需要 Node.js 和 Bun，开发环境使用 Bun 1.3.14。在此仓库根目录执行以下命令。
+
+```powershell
+bun install --frozen-lockfile
+bun run dev:plugins
+bun apps/server/src/index.ts
+```
+
+另开终端，从此仓库根目录启动 Web 工作区。
+
+```powershell
+Set-Location apps/web
+bun run dev
+```
+
+打开 [本地工作区](http://127.0.0.1:5173)，点击「添加项目」体验数据库画布。Vite 将 `/api/v2` 请求转发给 8000 端口的 FastAPI，其余宿主接口由 3000 端口的 Bun 服务提供。
+
+<details>
+<summary>单独运行 Web 类型检查</summary>
+
+Web 的 Vite 配置读取桌面端版本号，类型检查还需要 Electrobun SDK。若遇到缺少 `.hutch/devkit/api/config/ElectrobunConfig`，请在前端仓库根目录运行下列命令。首次准备时会下载对应平台的工具链。只启动工作区或构建 Web 时可以跳过这一步。
+
+```powershell
+bun apps/desktop/node_modules/electrobun/bin/electrobun.cjs prepare
+Set-Location apps/web
+bun run typecheck
+```
+
+</details>
+
+| 想了解的改动 | 代码入口 |
+| --- | --- |
+| 数据库项目与画布同步 | [工作区](apps/web/src/pages/workspace/databaseWorkspace.vue) · [画布请求](apps/web/src/lib/databaseCanvas.ts) |
+| Agent 对话、计划进度和生成确认 | [对话面板](apps/web/src/components/agent/databaseConversation.vue) |
+| 项目资料、检索和原文回读 | [资料面板](apps/web/src/components/knowledge/knowledgePanel.vue) · [引用卡](apps/web/src/components/knowledge/knowledgeCitation.vue) |
+| 节点与媒体输出 | [节点插件](packages/nodes) · [媒体输出](packages/nodeShared/src/components/databaseMediaOutput.vue) |
+
+灵梦新增代码 © 2026 Sslosmr，采用 [MIT 许可证](LICENSE)。ToonFlow 原有代码及版权声明归 HBAI-Ltd 等原作者所有。
+
+---
+
+## ToonFlow 上游项目说明
+
+下方保留上游 README，下载、部署、赞助和反馈入口均指向原项目。体验灵梦请使用上面的启动步骤。
+
 <img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,11,20&height=200&section=header&text=Toonflow&fontSize=90&fontColor=ffffff&animation=fadeIn&fontAlignY=50" alt="Toonflow" width="100%" />
 
 <p>

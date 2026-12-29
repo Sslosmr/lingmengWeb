@@ -3,7 +3,7 @@
     <markdown
       v-for="(chunk, index) in chunks"
       :key="index + '-' + !!definitions"
-      v-memo="[chunk, streaming && index === chunks.length - 1, codeOptions, directory, markdownLocale]"
+      v-memo="[chunk, streaming && index === chunks.length - 1, codeOptions, directory, projectId, citations, markdownLocale]"
       class="markdownChunk"
       :content="chunk"
       :mode="streaming && index === chunks.length - 1 ? 'streaming' : 'static'"
@@ -29,21 +29,38 @@ import "vue-stream-markdown/index.css";
 import "vue-stream-markdown/theme.css";
 import markdownOverlays from "./markdownOverlays";
 import markdownImage from "./markdownImage.vue";
+import knowledgeCitation from "./knowledge/knowledgeCitation.vue";
+import type { KnowledgeCitation } from "@/lib/databaseKnowledge";
 import { markdownLocale } from "@/lib/i18n";
 
-const { content, streaming = false, codeOptions, directory } = defineProps<{ content: string; streaming?: boolean; codeOptions?: CodeOptions; directory?: string }>();
+const { content, streaming = false, codeOptions, directory, projectId, citations = [] } = defineProps<{
+  content: string; streaming?: boolean; codeOptions?: CodeOptions; directory?: string; projectId?: string; citations?: KnowledgeCitation[];
+}>();
 const renderImage = (image: ImageNodeRendererProps) => h(markdownImage, { image, directory: directory! });
-const nodeRenderers = computed(() => directory ? { image: renderImage, link: renderLink } : {});
+const nodeRenderers = computed(() => ({ ...(directory ? { image: renderImage } : {}), ...(directory || projectId ? { link: renderLink } : {}) }));
 const shikiOptions: ShikiOptions = { theme: ["github-light", "github-dark"] };
 const cdnOptions = { shiki: false } as const;
 const keepChunk = (value: string) => [value];
-const blocks = computed(() => parseMarkdownIntoBlocks(content));
+const citationLinks = computed(() => new Map(citations.map((citation, index) => [
+  `#knowledge:${citation.retrievalId}:${citation.evidenceId}`, { citation, label: `来源 ${index + 1}` },
+])));
+const renderedContent = computed(() => {
+  if (!projectId) return content;
+  return content.replace(/\[\[knowledge:([0-9a-fA-F-]{36}):([0-9a-fA-F-]{36})\]\]/g, (_marker, retrievalId, evidenceId) => {
+    const target = `#knowledge:${retrievalId}:${evidenceId}`;
+    const source = citationLinks.value.get(target);
+    return source && !streaming ? `[${source.label}](${target})` : streaming ? "〔来源待核验〕" : "〔来源未核验〕";
+  });
+});
+const blocks = computed(() => parseMarkdownIntoBlocks(renderedContent.value));
 const definitionParser = new MarkdownAstParser({ mode: "static" });
 const isDefinition = (block: string) => /^ {0,3}\[(?!\^)[^\]\n]+\]:/.test(block)
   && definitionParser.markdownToAst(block).children.every(node => node.type === "definition");
 const definitions = computed(() => blocks.value.length > 1 ? blocks.value.filter(isDefinition).join("\n\n") : "");
 
 function renderLink(link: LinkNodeRendererProps) {
+  const source = citationLinks.value.get(link.node.url);
+  if (projectId && !streaming && source) return h(knowledgeCitation, { projectId, citation: source.citation, label: source.label });
   const renderedLink = h(COMPONENT_RENDERERS.link, link);
   let url: URL;
   try { url = new URL(link.node.url.startsWith("//") ? `https:${link.node.url}` : link.node.url); }

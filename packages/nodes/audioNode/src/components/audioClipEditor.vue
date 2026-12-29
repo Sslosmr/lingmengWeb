@@ -1,6 +1,6 @@
 <template>
   <div class="audioClipEditor nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.capture="handleKeydown" @keydown.stop>
-    <audioPlayer ref="player" :src="src" label="音频剪辑预览" :inert="disabled || !segments.length" @loadedmetadata="readDuration" @play="startPlayback">
+    <audioPlayer ref="player" :src="src" label="音频剪辑预览" :boundedWaveform="boundedWaveform" :inert="disabled || !segments.length" @loadedmetadata="readDuration" @play="startPlayback">
       <template #track="{ peaks }">
         <div class="timeline">
           <div class="timeRuler" @click="seekTimeline">
@@ -37,7 +37,7 @@ import type { AudioSegment } from "../audioProcessing";
 import audioPlayer from "./audioPlayer.vue";
 
 type EditState = { groups: AudioSegment[][]; selectedIndex: number; playhead: number };
-const props = defineProps<{ src: string; disabled?: boolean }>();
+const props = defineProps<{ src: string; disabled?: boolean; boundedWaveform?: boolean }>();
 const segments = defineModel<AudioSegment[]>({ required: true });
 const player = ref<InstanceType<typeof audioPlayer>>();
 const duration = ref(0);

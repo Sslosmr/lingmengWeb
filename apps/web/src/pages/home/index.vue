@@ -7,6 +7,7 @@
           <el-button round size="large" :icon="IconSettings" :aria-label="hasDesktopUpdate ? '设置，有新版本可用' : '设置'" @click="settingsVisible = true">设置</el-button>
         </el-badge>
         <el-button round size="large" :type="deviceHubEnabled ? 'success' : undefined" :plain="deviceHubEnabled" :icon="deviceHubEnabled || mobileConnection.mode === 'remote' ? IconDeviceDesktop : IconQrcode" @click="mobileConnectVisible = true">{{ mobileConnectionLabel }}</el-button>
+        <el-button round size="large" :disabled="creating || opening" @click="router.push(legacy ? '/home' : '/legacy')">{{ legacy ? '返回新版' : '原版项目' }}</el-button>
       </div>
       <div class="githubAction">
         <span class="arrowHint starHint">
@@ -35,23 +36,23 @@
             <div v-if="draggingAttachments" class="attachmentDropOverlay" role="status" aria-live="polite">
               <icon-paperclip :size="20" aria-hidden="true" />
               <strong>松开添加附件</strong>
-              <span>图片、视频、文档或代码文件</span>
+              <span>{{ legacy ? '图片、视频、文档或代码文件' : '支持的图片、视频或文本文件' }}</span>
             </div>
             <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="creating || opening" @change="selectAttachments" />
             <attachmentList v-if="promptAttachments.length" class="promptAttachments" :attachments="promptAttachments" removable restorable :disabled="creating || opening" @remove="promptAttachments.splice($event, 1)" @restore="restoreAttachment" />
             <el-input ref="promptInput" v-model="prompt" type="textarea" :rows="4" resize="none" :disabled="creating || opening" :placeholder="promptPlaceholder" aria-label="创作描述" @paste.capture="pasteAttachments" />
             <template #footer>
               <div class="composerFooter">
-                <workspacePicker ref="promptWorkspacePicker" v-model="workspaceDirectory" :disabled="creating || opening" />
+                <workspacePicker v-if="legacy" ref="promptWorkspacePicker" v-model="workspaceDirectory" :disabled="creating || opening" />
                 <el-space class="sendActions" wrap :size="12">
                   <el-button text circle :icon="IconPaperclip" :disabled="creating || opening" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()" />
-                  <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" class="modelSelect" :disabled="creating || opening" />
-                  <el-button class="sendButton" type="primary" :circle="!!workspaceDirectory" :icon="workspaceDirectory ? IconArrowUp : IconFolder" :loading="creating" :disabled="creating || opening" :aria-label="workspaceDirectory ? '发送' : '选择工作目录'" @click="workspaceDirectory ? createProject() : promptWorkspacePicker?.chooseDirectory()">
-                    <template v-if="!workspaceDirectory" #default>选择工作目录</template>
+                  <modelPopover v-if="legacy" v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" class="modelSelect" :disabled="creating || opening" />
+                  <el-button class="sendButton" type="primary" :circle="!legacy || !!workspaceDirectory" :icon="legacy && !workspaceDirectory ? IconFolder : IconArrowUp" :loading="creating" :disabled="creating || opening || (!legacy && !pendingDatabaseCreate && !prompt.trim() && !promptAttachments.length)" :aria-label="legacy && !workspaceDirectory ? '选择工作目录' : '发送'" @click="legacy && !workspaceDirectory ? promptWorkspacePicker?.chooseDirectory() : createProject()">
+                    <template v-if="legacy && !workspaceDirectory" #default>选择工作目录</template>
                   </el-button>
                 </el-space>
               </div>
-              <p v-if="!workspaceDirectory" class="workspaceHint" role="status">请先选择一个空文件夹作为工作目录，画布和素材会保存在这里。</p>
+              <p v-if="legacy && !workspaceDirectory" class="workspaceHint" role="status">请先选择一个空文件夹作为工作目录，画布和素材会保存在这里。</p>
             </template>
           </el-card>
         </div>
@@ -60,8 +61,8 @@
         <div class="sectionHeader">
           <h2 id="projectListTitle">项目列表</h2>
           <el-space wrap>
-            <el-button :icon="IconFolderOpen" :disabled="creating || opening" @click="openProject()">导入项目</el-button>
-            <el-button :icon="IconFolderPlus" :disabled="creating || opening" @click="createProject(false)">添加项目</el-button>
+            <el-button v-if="legacy" :icon="IconFolderOpen" :disabled="creating || opening" @click="openProject()">导入项目</el-button>
+            <el-button :icon="IconFolderPlus" :disabled="creating || opening" @click="createProject(false)">{{ pendingDatabaseCreate ? '核实项目创建' : '添加项目' }}</el-button>
             <el-button circle :icon="sortDescending ? IconSortDescending : IconSortAscending" :aria-label="sortDescending ? '按时间降序' : '按时间升序'" @click="sortDescending = !sortDescending" />
             <el-radio-group v-model="viewMode" aria-label="项目视图">
               <el-radio-button value="grid" aria-label="网格视图"><icon-layout-grid :size="16" /></el-radio-button>
@@ -69,17 +70,18 @@
             </el-radio-group>
           </el-space>
         </div>
+        <p v-if="!legacy && databaseListError" role="alert">{{ databaseListError }} <el-button text @click="loadDatabaseProjects">重试</el-button></p>
         <div class="projectItems" :class="{ listView: viewMode === 'list' }">
-          <el-card v-for="project in sortedProjects" :key="project.directory" class="projectCard" shadow="hover" :bodyStyle="{ padding: '0' }">
-            <button class="projectEntry" type="button" :disabled="creating || opening" :aria-label="`打开项目 ${project.name}`" @click="openProject(project)">
+          <el-card v-for="project in sortedProjects" :key="project.mode === 'database' ? project.projectId : project.directory" class="projectCard" shadow="hover" :bodyStyle="{ padding: '0' }">
+            <button class="projectEntry" type="button" :disabled="creating || opening || !!pendingDatabaseCreate" :aria-label="`打开项目 ${project.name}`" @click="openListedProject(project)">
               <icon-folder class="projectIcon" :size="28" aria-hidden="true" />
               <span class="projectInfo">
                 <span class="projectName" :title="project.name">{{ project.name }}</span>
-                <span class="projectPath" :title="project.directory">{{ project.directory }}</span>
-                <span class="projectTime">最近打开 {{ new Date(project.lastOpenedAt).toLocaleString(locale, { hour12: false }) }}</span>
+                <span v-if="project.directory" class="projectPath" :title="project.directory">{{ project.directory }}</span>
+                <span class="projectTime">{{ project.mode === 'database' ? '更新于' : '最近打开' }} {{ new Date(project.lastOpenedAt).toLocaleString(locale, { hour12: false }) }}</span>
               </span>
             </button>
-            <div class="projectActions">
+            <div v-if="project.mode !== 'database'" class="projectActions">
               <el-button text :icon="IconEdit" :disabled="creating || opening" :aria-label="`重命名项目 ${project.name}`" title="重命名" @click="renameProject(project)" />
               <el-button text type="danger" :icon="IconFolderMinus" :disabled="creating || opening" :aria-label="`移除项目 ${project.name}`" title="从列表移除，不删除文件" @click="workspaceStore.removeProject(project.directory)" />
             </div>
@@ -89,7 +91,7 @@
     </el-main>
     <settings v-model="settingsVisible" />
     <mobileConnect v-model="mobileConnectVisible" />
-    <workspacePicker ref="relocationPicker" hideTrigger />
+    <workspacePicker v-if="legacy" ref="relocationPicker" hideTrigger />
   </el-container>
 </template>
 
@@ -97,8 +99,8 @@
 import { locale, translate } from "@toonflow/i18n/vue";
 import axios from "axios";
 import { storeToRefs } from "pinia";
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { computed, defineAsyncComponent, nextTick, onMounted, onScopeDispose, onUnmounted, ref, watch } from "vue";
+import { onBeforeRouteLeave, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox, type InputInstance } from "element-plus";
 import { getReadableFileMimeType, readableFileAccept } from "@toonflow/server/documentFormats";
 import {
@@ -113,14 +115,16 @@ import attachmentList from "@/components/agent/attachmentList.vue";
 import { createPastedTextFile, readTextAttachment } from "@/components/agent/textAttachments";
 import type { AgentAttachment } from "@/components/agent/types";
 import logoUrl from "@toonflow/assets/logo.svg";
-import { useWorkspaceStore, type Project } from "@/stores/workspace";
+import { useWorkspaceStore, type DatabaseProject, type Project } from "@/stores/workspace";
+import { databaseRequest, DatabaseError, type ProjectDto } from "@/lib/databaseApi";
+import { addDatabaseAttachments, databaseAttachmentAccept, type AgentInputCapabilities } from "@/components/agent/databaseInputs";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { deviceHubEnabled, mobileConnection, mobileConnectionLabel } from "@/lib/mobile";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import settings from "@/components/settings/index.vue";
 import bg from "./bg.vue";
 import workspacePicker from "./workspacePicker.vue";
-
+const { legacy = false } = defineProps<{ legacy?: boolean }>();
 const settingsVisible = ref(false);
 const mobileConnectVisible = ref(false);
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
@@ -133,12 +137,42 @@ const prompt = ref("");
 const promptInput = ref<InputInstance>();
 const promptAttachments = ref<AgentAttachment[]>([]);
 const attachmentInput = ref<HTMLInputElement>();
-const attachmentAccept = `image/*,video/*,${readableFileAccept}`;
+const capabilities = ref<AgentInputCapabilities>();
+const attachmentAccept = computed(() => legacy ? `image/*,video/*,${readableFileAccept}` : databaseAttachmentAccept(capabilities.value));
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
 const workspaceStore = useWorkspaceStore();
 const { project, projectList } = storeToRefs(workspaceStore);
 const workspaceDirectory = ref(project.value?.directory ?? "");
+const databaseProjects = ref<DatabaseProject[]>([]);
+const databaseListError = ref("");
+const pendingDatabaseCreate = ref<{ commandId: string; canvasCommandId: string; name: string; project?: ProjectDto; prompt: string; attachments: AgentAttachment[] }>();
+const lifetime = new AbortController();
+onScopeDispose(() => lifetime.abort());
+
+async function loadDatabaseProjects() {
+  try {
+    const { projects } = await databaseRequest<{ projects: ProjectDto[] }>("/projects", "GET", undefined, lifetime.signal);
+    databaseProjects.value = projects.map(item => ({ mode: "database", projectId: item.id, name: item.name, lastOpenedAt: Date.parse(item.updatedAt) }));
+    databaseListError.value = "";
+  } catch (error) {
+    if (!lifetime.signal.aborted) databaseListError.value = error instanceof DatabaseError ? error.message : "无法读取项目列表，请确认项目服务已启动";
+  }
+}
+
+watch(() => legacy, isLegacy => {
+  if (isLegacy) return;
+  void loadDatabaseProjects();
+  void databaseRequest<AgentInputCapabilities>("/agentCapabilities", "GET", undefined, lifetime.signal)
+    .then(value => { capabilities.value = value; })
+    .catch(() => { capabilities.value = undefined; });
+}, { immediate: true });
+
+onBeforeRouteLeave(() => {
+  if (!pendingDatabaseCreate.value) return true;
+  ElMessage.warning("请先核实项目创建结果");
+  return false;
+});
 const placeholderPhrases = [
   "描述你想创作的内容，让灵感从这里开始…",
   "把一个故事灵感，变成一段精彩的短片…",
@@ -206,7 +240,7 @@ const selectedModel = ref("");
 const reasoningEffort = ref("");
 const sortDescending = ref(true);
 const viewMode = ref("grid");
-const sortedProjects = computed(() => [...projectList.value].sort((left, right) =>
+const sortedProjects = computed(() => [...(legacy ? projectList.value : databaseProjects.value)].sort((left, right) =>
   sortDescending.value ? right.lastOpenedAt - left.lastOpenedAt : left.lastOpenedAt - right.lastOpenedAt
 ));
 
@@ -276,6 +310,7 @@ function dropAttachments(event: DragEvent) {
 
 function addAttachments(files: File[]) {
   if (creating.value || opening.value) return;
+  if (!legacy) return addDatabaseAttachments(files, promptAttachments.value, capabilities.value);
   for (const file of files) {
     const readableMimeType = getReadableFileMimeType(file.name, file.type);
     const mimeType = readableMimeType ?? file.type.split(";")[0]!.trim().toLowerCase();
@@ -316,6 +351,12 @@ async function restoreAttachment(index: number) {
   }
 }
 
+async function openListedProject(project: Project | DatabaseProject) {
+  if (project.mode !== "database") return openProject(project);
+  workspaceStore.openDatabaseProject({ id: project.projectId, name: project.name });
+  await router.push("/workspace");
+}
+
 async function openProject(project?: Project) {
   if (creating.value || opening.value) return;
   opening.value = true;
@@ -350,6 +391,7 @@ async function renameProject(project: Project) {
 }
 
 async function createProject(fromPrompt = true) {
+  if (!legacy) return createDatabaseProject(fromPrompt);
   if (creating.value || opening.value || (fromPrompt && !workspaceDirectory.value)) return;
   creating.value = true;
   try {
@@ -367,7 +409,7 @@ async function createProject(fromPrompt = true) {
     await useWorkspaceFiles(directory).writeJson("画布1.json", { toonflowCanvas: true, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }, true);
     await workspaceStore.openProject(directory);
     if (fromPrompt && (prompt.value.trim() || promptAttachments.value.length)) {
-      workspaceStore.pendingAgentMessage = { directory: workspaceStore.project!.directory, prompt: prompt.value, attachments: [...promptAttachments.value], model: selectedModel.value, reasoningEffort: reasoningEffort.value };
+      workspaceStore.pendingAgentMessage = { directory, prompt: prompt.value, attachments: [...promptAttachments.value], model: selectedModel.value, reasoningEffort: reasoningEffort.value };
     }
     await router.push("/workspace");
   } catch (err) {
@@ -377,6 +419,38 @@ async function createProject(fromPrompt = true) {
   } finally {
     creating.value = false;
   }
+}
+
+async function createDatabaseProject(fromPrompt: boolean) {
+  if (creating.value || opening.value) return;
+  creating.value = true;
+  try {
+    if (!pendingDatabaseCreate.value) {
+      const initialPrompt = fromPrompt ? prompt.value.trim() : "";
+      const attachments = fromPrompt ? [...promptAttachments.value] : [];
+      const answer = await ElMessageBox.prompt("请输入项目名称", "添加项目", {
+        inputValue: initialPrompt.split("\n")[0]?.slice(0, 40),
+        inputValidator: value => !!value?.trim() && [...value.trim()].length <= 200 || "名称须为 1～200 字符",
+      }).catch(() => undefined);
+      if (!answer) return;
+      pendingDatabaseCreate.value = { commandId: crypto.randomUUID(), canvasCommandId: crypto.randomUUID(), name: answer.value.trim(), prompt: initialPrompt, attachments };
+    }
+    const pending = pendingDatabaseCreate.value;
+    pending.project ??= (await databaseRequest<{ project: ProjectDto }>("/projects", "POST", { commandId: pending.commandId, name: pending.name }, lifetime.signal)).project;
+    await databaseRequest(`/projects/${pending.project.id}/canvases`, "POST", { commandId: pending.canvasCommandId, name: "画布1" }, lifetime.signal);
+    workspaceStore.openDatabaseProject(pending.project);
+    if (pending.prompt || pending.attachments.length) {
+      workspaceStore.pendingDatabaseAgentMessage = { projectId: pending.project.id, prompt: pending.prompt, attachments: pending.attachments };
+    }
+    pendingDatabaseCreate.value = undefined;
+    await router.push("/workspace");
+  } catch (error) {
+    if (error instanceof DatabaseError && error.status < 500) {
+      if (pendingDatabaseCreate.value?.project) void loadDatabaseProjects();
+      pendingDatabaseCreate.value = undefined;
+    }
+    ElMessage.error(error instanceof Error ? error.message : "创建项目失败，请重试");
+  } finally { creating.value = false; }
 }
 </script>
 
@@ -420,10 +494,12 @@ async function createProject(fromPrompt = true) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 72px;
+    height: auto;
+    min-height: 72px;
+    gap: 12px;
     padding: 0 clamp(20px, 4vw, 56px);
 
-    .headerActions { display: flex; align-items: center; gap: 12px; }
+    .headerActions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 
     a {
       text-decoration: none;

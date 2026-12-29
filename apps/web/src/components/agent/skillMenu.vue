@@ -20,13 +20,15 @@ import { computed, nextTick, ref, useId, watch } from "vue";
 import axios from "axios";
 import { IconBook } from "@tabler/icons-vue";
 import { ClickOutside as vClickOutside } from "element-plus";
+import type { AgentSkillOption } from "./types";
 
-const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement }>();
+const props = defineProps<{ directory?: string; catalog?: AgentSkillOption[]; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement }>();
 const emit = defineEmits<{ select: [name: string]; dismiss: [] }>();
 const listId = useId();
 const buttonVisible = ref(false);
 const visible = computed(() => props.active && !props.disabled && (buttonVisible.value || props.query !== undefined));
-const skills = ref<{ name: string; description: string }[]>([]);
+const workspaceSkills = ref<AgentSkillOption[]>([]);
+const skills = computed(() => props.catalog ?? workspaceSkills.value);
 const loading = ref(false);
 const loadError = ref("");
 const activeIndex = ref(0);
@@ -63,10 +65,17 @@ watch(filteredSkills, () => { activeIndex.value = 0; });
 watch([visible, activeIndex, filteredSkills, loading, loadError], async () => {
   await nextTick();
   const editor = props.editor?.querySelector('[role="textbox"]');
+  if (!visible.value) {
+    if (editor?.getAttribute("aria-controls") === listId) {
+      editor.setAttribute("aria-expanded", "false");
+      editor.removeAttribute("aria-activedescendant");
+    }
+    return;
+  }
   editor?.setAttribute("aria-haspopup", "listbox");
-  editor?.setAttribute("aria-expanded", String(visible.value));
+  editor?.setAttribute("aria-expanded", "true");
   editor?.setAttribute("aria-controls", listId);
-  if (visible.value && !loading.value && !loadError.value && filteredSkills.value.length) {
+  if (!loading.value && !loadError.value && filteredSkills.value.length) {
     const id = `${listId}-${activeIndex.value}`;
     editor?.setAttribute("aria-activedescendant", id);
     document.getElementById(id)?.scrollIntoView({ block: "nearest" });
@@ -75,6 +84,7 @@ watch([visible, activeIndex, filteredSkills, loading, loadError], async () => {
 
 watch(visible, async (open, _previous, onCleanup) => {
   if (!open) return closeMenu();
+  if (props.catalog) return;
   const controller = new AbortController();
   onCleanup(() => controller.abort());
   loading.value = true;
@@ -85,7 +95,7 @@ watch(visible, async (open, _previous, onCleanup) => {
       headers: { "x-toonflow-workspace": "1" },
     });
     if (data.code !== 200) throw new Error(data.message || "加载技能失败");
-    skills.value = data.data;
+    workspaceSkills.value = data.data;
   } catch (error) {
     if (!axios.isCancel(error)) loadError.value = "加载技能失败，请重新打开重试";
   } finally {

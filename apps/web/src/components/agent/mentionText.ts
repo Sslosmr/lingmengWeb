@@ -1,4 +1,4 @@
-import type { AgentMention } from "@toonflow/server/agent/types";
+import type { AgentMention } from "./types";
 
 export function mentionName(mention: AgentMention) {
   return `${mention.source.kind === "asset" ? "全局素材" : mention.source.canvasName} / ${mention.label}`;
@@ -10,6 +10,7 @@ export function mentionThumbnailProps(mention: AgentMention) {
     thumbnail: ["IMAGE", "MASK", "VIDEO"].includes(mention.dataType) && typeof value?.url === "string" && typeof value.mimeType === "string"
       ? { url: value.url, mimeType: value.mimeType } : undefined,
     globalAsset: mention.source.kind === "asset" && value?.url === mention.source.path,
+    projectId: mention.database?.projectId,
   };
 }
 

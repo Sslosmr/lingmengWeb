@@ -1,6 +1,6 @@
 <template>
   <teleport :to="target ?? 'body'" :disabled="!target">
-    <el-card v-show="!!target" class="inpaintPrompt" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
+    <el-card v-show="inline || !!target" class="inpaintPrompt" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
       <promptInput v-model="promptModel" v-model:text="prompt" :references="[]" expandable />
       <div class="promptFooter">
         <el-button type="primary" :icon="IconCheck" :loading="creating" :disabled="disabled || !prompt.trim()" @click="confirmInpaint">确认</el-button>
@@ -21,6 +21,7 @@ const props = defineProps<{
   createDraft: (input: InpaintDraftInput, signal: AbortSignal) => Promise<void>;
   disabled?: boolean;
   target?: HTMLElement;
+  inline?: boolean;
 }>();
 const prompt = ref("");
 const promptModel = ref<NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>>([]);

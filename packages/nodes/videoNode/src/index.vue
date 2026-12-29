@@ -4,23 +4,25 @@
     :topVisible="node.selected"
     topWidth="max-content"
     :downloadUrl="exporting ? '' : previewUrl"
-    :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
+    :downloadName="downloadName"
     :style="{ width: previewUrl && videoWidth ? `${videoWidth + 18}px` : undefined }"
     @fullscreen="player?.enterFullscreen()">
     <template #topActions>
-      <el-button :icon="IconMusic" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('extractAudio')">提取音轨</el-button>
-      <el-button :icon="IconLayersSubtract" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('separate')">分离音视频</el-button>
-      <el-button :icon="IconScissors" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('trim')">截取片段</el-button>
+      <template v-if="!persistence || persistence.processMedia">
+        <el-button :icon="IconMusic" text :disabled="!outputFile || processingDisabled || actions?.processing" @click.stop="actions?.open('extractAudio')">提取音轨</el-button>
+        <el-button :icon="IconLayersSubtract" text :disabled="!outputFile || processingDisabled || actions?.processing" @click.stop="actions?.open('separate')">分离音视频</el-button>
+        <el-button :icon="IconScissors" text :disabled="!previewUrl || processingDisabled || actions?.processing" @click.stop="actions?.open('trim')">截取片段</el-button>
+      </template>
       <el-button
         :icon="IconTransfer"
         :loading="uploading"
-        :disabled="exporting"
+        :disabled="exporting || uploadPending || actions?.processing"
         text
         title="替换视频"
         aria-label="替换视频"
         @click.stop="fileInput?.click()">替换视频</el-button>
     </template>
-    <template #topRightActions>
+    <template v-if="!persistence || persistence.derivations" #topRightActions>
       <el-dropdown trigger="click" placement="bottom-end" :disabled="!player?.ready || player?.capturing || uploading || exporting" @command="player?.captureFrame($event)">
         <el-button :icon="IconPhotoScan" :loading="player?.capturing" :disabled="!player?.ready || player?.capturing || uploading || exporting" text title="截取视频帧" aria-label="截取视频帧" />
         <template #dropdown>
@@ -41,38 +43,47 @@
         v-else-if="previewUrl"
         ref="player"
         :src="previewUrl"
+        :captureEnabled="!persistence || !!persistence.derivations"
         @loadedmetadata="resizeVideo" />
-      <input ref="fileInput" class="fileInput" type="file" accept="video/*" aria-label="选择视频" :disabled="uploading || exporting" @change="uploadVideo" />
+      <input ref="fileInput" class="fileInput" type="file" :accept="persistence ? 'video/mp4,video/webm' : 'video/*'" aria-label="选择视频" :disabled="uploading || exporting || uploadPending || actions?.processing" @change="uploadVideo" />
       <el-button
         v-if="!exporting && !outputs.video"
         class="uploadButton"
         text
         :loading="uploading"
+        :disabled="uploadPending"
         title="上传视频"
         aria-label="上传视频"
         @dblclick.stop
         @click="fileInput?.click()">
         <icon-upload v-if="!uploading" :size="48" stroke="1.5" />
       </el-button>
+      <p v-if="persistence" class="mediaLimits">MP4（H.264/AAC）或 WebM（VP8/VP9、Opus/Vorbis），最大 100 MiB、60 分钟</p>
+      <div v-if="persistence && ['unknown', 'ready'].includes(uploadState.status)" class="uploadState" role="alert">
+        <span>{{ uploadState.error || '视频已上传，尚未绑定节点' }}</span>
+        <el-button :loading="uploading" @click="retryUpload">{{ uploadState.status === 'unknown' ? '核实原上传' : '重新绑定上传视频' }}</el-button>
+        <el-button v-if="uploadState.status === 'ready'" :disabled="uploading" @click="discardUpload">保留当前视频</el-button>
+      </div>
     </div>
   </nodeSkeleton>
-  <videoActions ref="actions" :file="outputFile" :src="previewUrl" :disabled="uploading || exporting" />
+  <videoActions v-if="!persistence || persistence.processMedia" ref="actions" :file="outputFile" :src="previewUrl" :disabled="processingDisabled" />
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, onScopeDispose, ref } from "vue";
 import { IconVideo, IconUpload, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
 import { ElButton, ElMessage, ElProgress, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import videoPlayer from "./components/videoPlayer.vue";
 import videoActions from "./components/videoActions.vue";
+import type { AssetUploadState } from "@toonflow/nodes-scaffold/nodePersistence";
 
 defineOptions({
   inheritAttrs: false,
   icon: IconVideo,
   handles: [{ id: "video", type: "source", dataType: "VIDEO", label: "视频输出" }] satisfies NodeHandle[],
 });
-const { node, nodeProps, outputs, nodeEvent, files, updateNodeInternals } = useNode({
+const { id, node, nodeProps, outputs, nodeEvent, files, updateNodeInternals, persistence } = useNode({
   label: "视频",
 });
 const fileInput = ref<HTMLInputElement>();
@@ -82,8 +93,18 @@ const actions = ref<InstanceType<typeof videoActions>>();
 const exportProgress = computed(() => (node.data as typeof node.data & { exportProgress?: number }).exportProgress);
 const exporting = computed(() => typeof exportProgress.value === "number");
 const videoWidth = ref(0);
+const uploadState = ref<AssetUploadState>({ status: "idle", error: "" });
+const uploadPending = computed(() => uploadState.value.status !== "idle");
+const processingDisabled = computed(() => uploading.value || exporting.value || uploadPending.value || !!player.value?.capturing);
+if (persistence) onScopeDispose(persistence.subscribeAssetUpload(id, state => { uploadState.value = state; }));
 
 const outputFile = computed(() => outputs.value.video?.dataType === "VIDEO" ? outputs.value.video.value : undefined);
+const downloadName = computed(() => {
+  const file = outputFile.value;
+  if (!file) return undefined;
+  if (!persistence) return file.url.split(/[\\/]/).at(-1);
+  return `${file.assetId}.${file.mimeType === "video/webm" ? "webm" : "mp4"}`;
+});
 const previewUrl = files.useFileUrl(
   outputFile,
   (error) => showError(error, "视频读取失败")
@@ -94,6 +115,7 @@ nodeEvent.on("save", (reason) => {
   if (reason === "reload" && exporting.value) throw new Error("视频正在导出，请完成后再刷新节点");
 });
 nodeEvent.on("delete", () => {
+  if (persistence) return;
   if (uploading.value) throw new Error("视频上传中，请稍后删除节点");
   uploading.value = true;
   return files.removeNodeFiles().finally(() => {
@@ -109,6 +131,7 @@ nodeTools.register({
     mimeType: z.string().regex(/^video\/[a-zA-Z0-9.+-]+$/),
   }),
   async execute({ path, mimeType }, { signal }) {
+    if (persistence) throw new Error("数据库视频须通过素材上传和输出绑定保存");
     signal?.throwIfAborted();
     if (uploading.value || exporting.value) throw new Error("视频处理中，请稍后重试");
     uploading.value = true;
@@ -136,11 +159,13 @@ async function uploadVideo(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
-  if (!file || uploading.value || exporting.value) return;
+  if (!file || uploading.value || exporting.value || uploadPending.value || actions.value?.processing) return;
   if (!file.type.startsWith("video/")) return void ElMessage.error("请选择视频文件");
+  if (persistence && !["video/mp4", "video/webm"].includes(file.type)) return void ElMessage.error("仅支持 MP4 和 WebM 视频");
   if (!file.size || file.size > 100 * 1024 * 1024) return void ElMessage.error("视频不能为空且不能超过 100 MB");
   uploading.value = true;
   try {
+    if (persistence) { await persistence.uploadAsset(id, "video", file); return; }
     const url = await files.uploadFile(file);
     // ACT: 复制节点可能仍引用旧视频，替换输出不删除共享文件。
     outputs.value.video = { dataType: "VIDEO", value: { url, mimeType: file.type } };
@@ -149,6 +174,19 @@ async function uploadVideo(event: Event) {
   } finally {
     uploading.value = false;
   }
+}
+
+async function retryUpload() {
+  if (!persistence || uploading.value) return;
+  uploading.value = true;
+  try { await persistence.retryAssetUpload(id); }
+  catch (error) { showError(error, "视频保存失败"); }
+  finally { uploading.value = false; }
+}
+
+function discardUpload() {
+  try { persistence?.discardAssetUpload(id); }
+  catch (error) { showError(error, "请先处理视频绑定草稿"); }
 }
 
 function showError(error: unknown, fallback: string) {
@@ -165,6 +203,9 @@ function showError(error: unknown, fallback: string) {
   min-height: 144px;
   overflow: hidden;
   border-radius: var(--el-border-radius-base);
+
+  .mediaLimits { margin: 6px 0; font-size: 11px; color: var(--el-text-color-secondary); }
+  .uploadState { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--el-color-warning); }
 
   .exportLoading {
     display: flex;

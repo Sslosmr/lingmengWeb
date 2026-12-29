@@ -31,3 +31,13 @@ Thumbs.db
 *.keychain
 *.keychain-db
 .tmp/
+
+# Local editors, platform caches and credentials
+.idea/
+.vs/
+.gradle/
+*.iml
+*.pem
+*.key
+*.jks
+*.keystore

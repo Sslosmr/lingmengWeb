@@ -21,12 +21,14 @@
 import { computed, ref, watch } from "vue";
 import axios from "axios";
 import { IconAt, IconFile } from "@tabler/icons-vue";
-import type { AgentMention } from "@toonflow/server/agent/types";
+import type { AgentMention } from "./types";
+import { useDatabaseInputProject } from "./databaseInputs";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { mentionName, mentionParts, mentionThumbnailProps } from "./mentionText";
 import mentionThumbnail from "./mentionThumbnail.vue";
 
 const props = defineProps<{ content?: string; mentions?: AgentMention[]; directory?: string; removable?: boolean }>();
+const databaseProject = useDatabaseInputProject();
 const emit = defineEmits<{ remove: [id: string] }>();
 const parts = computed(() => mentionParts(props.content ?? "", props.mentions));
 const previewVisible = ref(false);
@@ -66,7 +68,14 @@ watch([previewVisible, selected, () => props.directory], async ([visible, mentio
   onCleanup(() => { controller.abort(); release(); });
   loading.value = true;
   try {
-    if (mention.source.kind === "asset" && mentionThumbnailProps(mention).globalAsset) {
+    if (mention.database && value?.url) {
+      const session = databaseProject?.sessions.values().next().value;
+      if (!session) throw new Error("数据库项目已关闭");
+      const preview = session.persistence.acquireAssetUrl(value.url);
+      release = preview.release;
+      const url = await preview.url;
+      if (!controller.signal.aborted) previewUrl.value = url;
+    } else if (mention.source.kind === "asset" && mentionThumbnailProps(mention).globalAsset) {
       const { data } = await axios.get<Blob>("/api/assets/read", { params: { path: mention.source.path }, responseType: "blob", signal: controller.signal });
       controller.signal.throwIfAborted();
       previewUrl.value = URL.createObjectURL(data);

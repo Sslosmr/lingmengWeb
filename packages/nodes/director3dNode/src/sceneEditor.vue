@@ -114,7 +114,7 @@
             </div>
           </el-popover>
           <el-button :icon="IconPlus" :disabled="!ready" aria-label="添加关键帧" @click="addAnchor">添加关键帧</el-button>
-          <el-button :icon="IconMovie" :disabled="!ready || !result || exportingVideo" :loading="exportingVideo" aria-label="导出视频节点" @click="emit('exportVideo', sceneAspect)">
+          <el-button :icon="IconMovie" :disabled="!ready || !result || exportingVideo || !!exportingImage || (serverModel && tasks.some(task => !task.error))" :loading="exportingVideo" aria-label="导出视频节点" @click="emit('exportVideo', sceneAspect)">
             {{ exportingVideo ? `导出视频 ${exportProgress ?? 0}%` : '导出视频节点' }}
           </el-button>
         </div>
@@ -134,7 +134,7 @@
               <span>{{ String(index + 1).padStart(2, "0") }}</span>
             </button>
             <el-button class="removeReference" :icon="IconTrash" text circle :aria-label="'删除关键帧 ' + (index + 1)" @click="removeAnchor(anchor.id)" />
-            <el-button class="exportReference" :icon="IconPhotoPlus" text circle size="small" title="导出画布" :disabled="!ready || !!exportingImage" :loading="exportingImage === anchor.id" :aria-label="'导出关键帧 ' + (index + 1) + ' 到画布'" @click="emit('exportImage', anchor, sceneAspect, anchor.time ?? currentTime)" />
+            <el-button class="exportReference" :icon="IconPhotoPlus" text circle size="small" title="导出画布" :disabled="!ready || !!exportingImage || (serverModel && (exportingVideo || tasks.some(task => !task.error)))" :loading="exportingImage === anchor.id" :aria-label="'导出关键帧 ' + (index + 1) + ' 到画布'" @click="emit('exportImage', anchor, sceneAspect, anchor.time ?? currentTime)" />
           </div>
         </vue-draggable>
       </section>
@@ -146,7 +146,8 @@
         :plans="plans"
         :selectedPlanId="selectedPlanId"
         :tasks="tasks"
-        :initializing="addingMannequin || !scene.objectList.length && tasks.some((task) => !task.error)"
+        :initializing="addingMannequin || (serverModel && (exportingVideo || !!exportingImage)) || ((serverModel || !scene.objectList.length) && tasks.some(task => !task.error))"
+        :serverModel="serverModel"
         @selectPlan="selectPlan"
         :models="models"
         :modelsLoading="modelsLoading"
@@ -178,6 +179,7 @@ import { prepareSceneAnimation, type DirectorPlan, type DirectorPlanItem, type D
 
 const props = defineProps<{
   scene: SceneDocument;
+  serverModel?: boolean;
   result?: DirectorPlan;
   plans: DirectorPlanItem[];
   selectedPlanId: string;
@@ -527,8 +529,10 @@ watch(
   { flush: "post" }
 );
 onMounted(() => {
-  anchors.value = anchors.value.map((anchor) => anchorSchema.parse(anchor));
-  emit("loadModels");
+  if (!props.serverModel) {
+    anchors.value = anchors.value.map((anchor) => anchorSchema.parse(anchor));
+    emit("loadModels");
+  }
   window.addEventListener("blur", blurEditor);
   document.addEventListener("visibilitychange", blurEditor);
 });

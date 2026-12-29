@@ -9,8 +9,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { useDatabaseInputProject } from "./databaseInputs";
 
-const props = defineProps<{ thumbnail?: { url: string; mimeType: string }; directory?: string; globalAsset?: boolean }>();
+const props = defineProps<{ thumbnail?: { url: string; mimeType: string }; directory?: string; projectId?: string; globalAsset?: boolean }>();
+const databaseProject = useDatabaseInputProject();
 const element = ref<HTMLElement>();
 const inView = ref(false);
 const previewUrl = ref("");
@@ -23,7 +25,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => observer?.disconnect());
 
-watch([inView, () => props.thumbnail?.url, () => props.thumbnail?.mimeType, () => props.directory, () => props.globalAsset], async ([visible, path, mimeType, directory, globalAsset], _old, onCleanup) => {
+watch([inView, () => props.thumbnail?.url, () => props.thumbnail?.mimeType, () => props.directory, () => props.globalAsset, () => props.projectId], async ([visible, path, mimeType, directory, globalAsset, projectId], _old, onCleanup) => {
   previewUrl.value = "";
   failed.value = false;
   if (!visible || !path) return;
@@ -31,10 +33,14 @@ watch([inView, () => props.thumbnail?.url, () => props.thumbnail?.mimeType, () =
     previewUrl.value = `/api/assets/read?path=${encodeURIComponent(path)}`;
     return;
   }
-  if (!directory) return;
+  if (!directory && !projectId) return;
   let cancelled = false;
   // ACT: 仅加载可见项并复用文件缓存；视频仍读取完整 Blob，大文件可改为服务端缩略图。
-  const preview = useWorkspaceFiles(directory).acquireUrl(path, mimeType);
+  const session = databaseProject?.sessions.values().next().value;
+  let preview;
+  if (projectId) preview = session?.persistence.acquireAssetUrl(path);
+  else if (directory) preview = useWorkspaceFiles(directory).acquireUrl(path, mimeType);
+  if (!preview) return;
   onCleanup(() => { cancelled = true; preview.release(); });
   try {
     const url = await preview.url;

@@ -2,6 +2,7 @@ import { translate } from "@toonflow/i18n";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { AgentAttachment } from "./types";
 import { decodeTextFile } from "@toonflow/server/documentFormats";
+import { databaseRequest } from "@/lib/databaseApi";
 
 export function createPastedTextFile(text: string): File | undefined {
   if (text.length <= 2000 && text.split(/\r\n|\r|\n/).length <= 30) return;
@@ -13,6 +14,11 @@ export function createPastedTextFile(text: string): File | undefined {
 
 export async function readTextAttachment(attachment: AgentAttachment, directory?: string) {
   if (attachment.file) return decodeTextFile(new Uint8Array(await attachment.file.arrayBuffer()));
+  if (attachment.database?.attachmentId) {
+    const { projectId, attachmentId } = attachment.database;
+    const result = await databaseRequest<{ content: string }>(`/projects/${projectId}/agentAttachments/${attachmentId}`);
+    return result.content;
+  }
   if (!directory) throw new Error(translate("请先打开项目"));
   return decodeTextFile(new Uint8Array(await useWorkspaceFiles(directory).read(attachment.path)));
 }

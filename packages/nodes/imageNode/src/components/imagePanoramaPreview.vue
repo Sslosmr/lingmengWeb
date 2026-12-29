@@ -91,7 +91,7 @@
       <div class="captureControls">
         <div class="captureOptions">
           <label><span>截图</span><el-select v-model="captureCount" size="small" :disabled="busy" aria-label="截图方式"><el-option label="当前视角单张" :value="1" /><el-option label="四宫格" :value="4" /><el-option label="12 宫格" :value="12" /></el-select></label>
-          <label v-if="captureCount > 1"><span>输出</span><el-select v-model="captureLayout" size="small" :disabled="busy" aria-label="宫格输出方式"><el-option label="拼成一张" value="combined" /><el-option label="分散单图并成组" value="separate" /></el-select></label>
+          <label v-if="allowGrouping && captureCount > 1"><span>输出</span><el-select v-model="captureLayout" size="small" :disabled="busy" aria-label="宫格输出方式"><el-option label="拼成一张" value="combined" /><el-option label="分散单图并成组" value="separate" /></el-select></label>
         </div>
         <el-button type="primary" :loading="busy" :disabled="!ready" @click="capture">{{ disabled ? '正在保存…' : capturing ? '正在截图…' : '截图并添加节点' }}</el-button>
       </div>
@@ -107,7 +107,7 @@ import { ElButton, ElOption, ElSelect, ElSlider, ElSwitch } from "element-plus";
 import * as three from "three";
 import { getPanoramaViews, type PanoramaCapture, type PanoramaMode } from "../imagePanorama";
 
-const props = defineProps<{ src: string; mode: PanoramaMode; disabled?: boolean }>();
+const props = defineProps<{ src: string; mode: PanoramaMode; disabled?: boolean; allowGrouping: boolean }>();
 const emit = defineEmits<{ capture: [value: PanoramaCapture] }>();
 const viewport = ref<HTMLDivElement>();
 const canvas = ref<HTMLCanvasElement>();
@@ -417,7 +417,7 @@ async function capture() {
   const version = imageVersion;
   const mode = props.mode;
   const count = captureCount.value;
-  const combined = count > 1 && captureLayout.value === "combined";
+  const combined = count > 1 && (!props.allowGrouping || captureLayout.value === "combined");
   const columns = count === 1 ? 1 : count === 4 ? 2 : 4;
   const width = 1280;
   const height = 720;

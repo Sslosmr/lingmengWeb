@@ -1,11 +1,13 @@
 import axios from "axios";
 import { inject } from "vue";
-import type { AgentMention } from "@toonflow/server/agent/types";
+import type { AgentMention } from "./types";
+import { useDatabaseMentionSources } from "./databaseInputs";
 import type { MentionAsset, MentionCanvasSource, MentionNode, MentionOutput, MentionPage, MentionQuery } from "@toonflow/server/agent/mentionSources";
 
 export type { MentionAsset, MentionNode, MentionOutput, MentionPage } from "@toonflow/server/agent/mentionSources";
 
-export function useMentionSources(getDirectory: () => string | undefined) {
+export function useMentionSources(getDirectory: () => string | undefined, getProjectId: () => string | undefined = () => undefined) {
+  const databaseSources = useDatabaseMentionSources(getProjectId);
   const getCanvasSource = inject<(() => MentionCanvasSource | undefined) | undefined>("mentionCanvas", undefined);
 
   async function request<T>(operation: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
@@ -26,6 +28,7 @@ export function useMentionSources(getDirectory: () => string | undefined) {
   return {
     currentCanvasId: () => getCanvasSource?.()?.currentCanvasId() ?? "",
     async canvases(signal?: AbortSignal) {
+      if (getProjectId()) return databaseSources.canvases(signal);
       signal?.throwIfAborted();
       const directory = getDirectory();
       const canvases = await getCanvasSource?.()?.canvases(signal);
@@ -34,6 +37,7 @@ export function useMentionSources(getDirectory: () => string | undefined) {
       return canvases ?? request<{ id: string; name: string }[]>("canvases", {}, signal);
     },
     async nodes({ canvasId, ...options }: MentionQuery & { canvasId: string }) {
+      if (getProjectId()) return databaseSources.nodes({ canvasId, ...options });
       options.signal?.throwIfAborted();
       const directory = getDirectory();
       const live = getCanvasSource?.()?.nodes(canvasId, options);
@@ -47,6 +51,7 @@ export function useMentionSources(getDirectory: () => string | undefined) {
       return request<MentionPage<MentionNode>>("nodes", { canvasId, ...args }, signal);
     },
     async outputs({ canvasId, nodeId, signal }: { canvasId: string; nodeId: string; signal?: AbortSignal }) {
+      if (getProjectId()) return databaseSources.outputs({ canvasId, nodeId, signal });
       signal?.throwIfAborted();
       return getCanvasSource?.()?.outputs(canvasId, nodeId) ?? request<MentionOutput[]>("outputs", { canvasId, nodeId }, signal);
     },
@@ -54,6 +59,7 @@ export function useMentionSources(getDirectory: () => string | undefined) {
       return request<MentionPage<MentionAsset>>("assets", options, signal);
     },
     async selectCanvas({ canvasId, nodeId, outputId, signal }: { canvasId: string; nodeId: string; outputId: string; signal?: AbortSignal }) {
+      if (getProjectId()) return databaseSources.selectCanvas({ canvasId, nodeId, outputId, signal });
       signal?.throwIfAborted();
       const directory = getDirectory();
       const selected = await (getCanvasSource?.()?.selectCanvas(canvasId, nodeId, outputId)

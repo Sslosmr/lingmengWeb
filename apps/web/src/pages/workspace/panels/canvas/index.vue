@@ -13,8 +13,8 @@
     @click.capture="updateCanvasSelection"
     @pointermove="pointerPosition = { x: $event.clientX, y: $event.clientY }; if (!$event.buttons) updateCanvasSelection($event)"
     @pointerleave="pointerPosition = undefined"
-    @dragover="dragFilesOver"
-    @drop="dropFiles">
+    @dragover="databaseSession ? $event.preventDefault() : dragFilesOver($event)"
+    @drop="databaseSession ? $event.preventDefault() : dropFiles($event)">
     <vue-flow
       :id="runtimeKey"
       :only-render-visible-elements="false"
@@ -49,11 +49,11 @@
       :zoomActivationKeyCode="zoomKeyPressed ? true : null"
       :pan-activation-key-code="null"
       v-model="flowData"
-      @connect="addEdges"
+      @connect="connectCanvas"
       @edgeClick="showEdgeDisconnect"
       @paneClick="edgeDisconnect = undefined"
       @moveStart="edgeDisconnect = undefined"
-      :default-edge-options="defaultEdgeOptions">
+      :defaultEdgeOptions="defaultEdgeOptions">
       <template v-for="type in remoteNodeTypes" :key="type" #[`node-${type}`]="nodeProps">
         <remoteNode
           v-bind="nodeProps"
@@ -63,10 +63,10 @@
       </template>
       <background :gap="16" pattern-color="var(--el-border-color)" />
       <canvasEmpty
-        v-if="active && !settingsVisible && project?.directory && canvasReady && !flow.getNodes.value.length"
+        v-if="active && !settingsVisible && !databaseBlocked && (databaseSession || project?.directory) && canvasReady && !flow.getNodes.value.length"
         :availableNodes="availableNodes"
         @create="createEmptyNode" />
-      <canvasMenu ref="canvasMenuRef" v-model:canvasId="canvasId" :directory="project?.directory" :initialCanvasId="initialCanvasId" :activateCanvas="activateCanvas" :flushSave="flushCanvases ?? flushCanvasSave">
+      <canvasMenu v-if="!databaseSession" ref="canvasMenuRef" v-model:canvasId="canvasId" :directory="project?.directory" :initialCanvasId="initialCanvasId" :activateCanvas="activateCanvas" :flushSave="flushCanvases ?? flushCanvasSave">
         <assetLibrary ref="assetLibraryRef" v-model="assetsVisible" :directory="project?.directory" />
       </canvasMenu>
       <canvasControls
@@ -76,29 +76,35 @@
         v-model:showEdges="showEdges"
         :canvasId="canvasId"
         :directory="project?.directory"
-        :batchHistory="canvasHistory.batch"
+        :batchHistory="databaseSession ? runCanvasAction : canvasHistory.batch"
+        :savePositions="databaseSession ? saveDatabasePositions : undefined"
+        :disabled="databaseBlocked"
         @update:showEdges="edgeDisconnect = undefined" />
       <nodeMenu
         :key="JSON.stringify(['nodeMenu', project?.directory, canvasId])"
         ref="nodeMenuRef"
         :remoteNodes="availableNodes"
-        :pasteNode="pasteClipboardNode"
-        :uploadFiles="canvasId && project?.directory ? selectFiles : undefined"
+        :pasteNode="databaseSession ? undefined : pasteClipboardNode"
+        :uploadFiles="!databaseSession && canvasId && project?.directory ? selectFiles : undefined"
         :canUndo="canUndo"
         :canRedo="canRedo"
         :selectionBusy="selectionToolbarRef?.busy"
-        :batchHistory="canvasHistory.batch"
+        :batchHistory="databaseSession ? undefined : canvasHistory.batch"
+        :disabled="!active || settingsVisible || databaseBlocked"
+        :createNode="databaseSession ? createDatabaseNode : undefined"
+        :createEdge="databaseSession ? createDatabaseEdge : undefined"
+        :deleteNodes="databaseSession ? deleteDatabaseNodes : undefined"
         @duplicateSelection="selectionToolbarRef?.operate('duplicate')"
         @history="canvasHistory.commit"
         @undo="changeHistory('undo')"
         @redo="changeHistory('redo')" />
-      <selectionToolbar
+      <selectionToolbar v-if="!databaseSession"
         :key="JSON.stringify(['selectionToolbar', project?.directory, canvasId])"
         ref="selectionToolbarRef"
         :batchHistory="canvasHistory.batch"
         :getSignal="() => canvasController.signal"
         :disabled="!canvasId || !project?.directory" />
-      <nodeSearch ref="nodeSearchRef" :disabled="!active || settingsVisible || !canvasId || !project?.directory" />
+      <nodeSearch ref="nodeSearchRef" :disabled="!active || settingsVisible || !canvasId || (!databaseSession && !project?.directory)" />
     </vue-flow>
     <teleport to="body">
       <el-button
@@ -110,7 +116,7 @@
         title="断开连接"
         :style="{ left: `${edgeDisconnect.x}px`, top: `${edgeDisconnect.y}px` }"
         @click.stop="
-          removeEdges(edgeDisconnect.id);
+          disconnectEdge(edgeDisconnect.id);
           edgeDisconnect = undefined;
         "
         @mouseleave="edgeDisconnect = undefined">
@@ -123,7 +129,7 @@
 <script setup lang="ts">
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, onScopeDispose, provide, ref, shallowReactive, shallowRef, watch } from "vue";
 import axios from "axios";
-import { debounce } from "lodash-es";
+import { debounce, isEqual } from "lodash-es";
 import { ElMessage } from "element-plus";
 import { isMobile, isDesktop } from "@/lib/platform";
 import { storeToRefs } from "pinia";
@@ -177,12 +183,16 @@ import { generalSettings } from "@/stores/settings";
 import { getShortcutBindings, shortcutLabel, shortcutMatches, shortcutPressed } from "@/lib/canvasShortcuts";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import anonymousData from "@/lib/anonymousData";
+import type { DatabaseCanvas } from "@/lib/databaseCanvas";
+import { cloneDatabaseValue, type NodeDto } from "@/lib/databaseApi";
 import { createClipboardMediaFile, dropCanvasFiles, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag } from "./canvasDrop";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
 
 const props = withDefaults(defineProps<{
+  databaseSession?: DatabaseCanvas;
+  databaseBlocked?: boolean;
   active?: boolean;
   settingsVisible?: boolean;
   runtimeKey?: string;
@@ -229,7 +239,81 @@ const showEdges = ref(true);
 const assetsVisible = ref(false);
 const assetLibraryRef = ref<InstanceType<typeof assetLibrary>>();
 const edgeDisconnect = ref<{ id: string; x: number; y: number }>();
+const defaultEdgeOptions = markRaw({
+  type: "simple-bezier",
+  animated: false,
+  class: ({ sourceNode, targetNode }: GraphEdge) => {
+    if (!sourceNode.selected && !sourceNode.dragging && !targetNode.selected && !targetNode.dragging) return "";
+    return ["edgeNodeActive", generalSettings.value.canvasEdgeColorMode !== "none" && "edgeActive", generalSettings.value.canvasEdgeAnimationEnabled && "animated"].filter(Boolean).join(" ");
+  },
+  focusable: false,
+  selectable: false,
+  updatable: false,
+  interactionWidth: 40,
+});
 const flow = useVueFlow(props.runtimeKey);
+// 数据库画布会在 VueFlow 挂载前同步连线，需先写入默认样式。
+flow.defaultEdgeOptions.value = defaultEdgeOptions;
+let databaseCanvasInitialized = false;
+function createDatabaseNode(id: string, type: string, position: XYPosition) {
+  return props.databaseSession!.command([{ type: "nodeAdded", node: { id, type: type as NodeDto["type"], position } }]);
+}
+function createDatabaseEdge(connection: { source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null }) {
+  return props.databaseSession!.command([{ type: "edgeAdded", edge: { id: crypto.randomUUID(), sourceNodeId: connection.source,
+    sourceHandle: connection.sourceHandle ?? "", targetNodeId: connection.target, targetHandle: connection.targetHandle ?? "" } }]);
+}
+async function deleteDatabaseNodes(ids: string[]) {
+  if (ids.length) await props.databaseSession!.command(ids.map(nodeId => ({ type: "nodeDeleted", nodeId })));
+}
+async function saveDatabasePositions(positions: { id: string; position: XYPosition }[]) {
+  if (positions.length) await props.databaseSession!.command(positions.map(({ id, position }) => ({ type: "nodeMoved", nodeId: id, position })));
+}
+function runCanvasAction(action: () => Promise<void>) {
+  return action();
+}
+function syncDatabaseCanvas() {
+  const session = props.databaseSession;
+  if (!session) return;
+  canvasId.value = session.canvasId;
+  const state = session.view.value;
+  const live = new Set(state.nodes.map(node => node.id));
+  const removed = flow.nodes.value.filter(node => !live.has(node.id)).map(node => node.id);
+  if (removed.length) flow.removeNodes(removed);
+  for (const item of state.nodes) {
+    const existing = flow.findNode(item.id);
+    const document = session.confirmed.value.documents.find(document => document.nodeId === item.id);
+    const data = { label: item.label, ...cloneDatabaseValue(item.config), databaseConfig: cloneDatabaseValue(item.config),
+      databaseConfigRevision: item.configRevision,
+      textDraft: session.drafts.get(`document:${item.id}`)?.value ?? document?.content ?? "",
+      handles: cloneDatabaseValue(item.handles),
+      outputs: session.outputs(item.id),
+    };
+    if (existing) {
+      for (const [key, value] of Object.entries(data)) if (!isEqual(existing.data[key], value)) existing.data[key] = value;
+      if (!existing.dragging && !isEqual(existing.position, item.position)) existing.position = { ...item.position };
+    } else flow.addNodes({ id: item.id, type: item.type, position: { ...item.position }, data });
+  }
+  const edges = state.edges.map(edge => ({ id: edge.id, source: edge.sourceNodeId, sourceHandle: edge.sourceHandle,
+    target: edge.targetNodeId, targetHandle: edge.targetHandle }));
+  const currentEdges = flow.edges.value.map(({ id, source, sourceHandle, target, targetHandle }) => ({ id, source, sourceHandle, target, targetHandle }));
+  if (!isEqual(currentEdges, edges)) flow.setEdges(edges);
+  // VueFlow 首次创建会读取 modelValue，必须与已确认投影同步，避免空模型清除预装节点。
+  if (!databaseCanvasInitialized) {
+    flowData.value = [...flow.nodes.value, ...flow.edges.value];
+    databaseCanvasInitialized = true;
+  }
+}
+watch(() => props.databaseSession ? [props.databaseSession.view.value, [...props.databaseSession.drafts.values()].map(draft => [draft.key, draft.version])] : undefined,
+  syncDatabaseCanvas, { deep: true, flush: "post", immediate: true });
+flow.onInit(syncDatabaseCanvas);
+function connectCanvas(connection: { source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null }) {
+  if (!props.databaseSession) { addEdges(connection); return; }
+  void createDatabaseEdge(connection).catch(error => ElMessage.error(error.message));
+}
+function disconnectEdge(edgeId: string) {
+  if (props.databaseSession) void props.databaseSession.persistence.removeEdges([edgeId]).catch(error => ElMessage.error(error.message));
+  else removeEdges(edgeId);
+}
 const nodeDocument: NodeDocumentContext = { targets: shallowReactive(new Map()), mounts: new Map(), states: shallowReactive(new Map()) };
 const canvasDirty = ref(false);
 const canvasSaveError = ref("");
@@ -241,6 +325,7 @@ onScopeDispose(anonymousData.observeCanvas(() => props.active && canvasId.value
   : undefined));
 let dragCopy: ReturnType<InstanceType<typeof selectionToolbar>["startDragCopy"]>;
 flow.onNodeDragStart(({ event, nodes }) => {
+  if (props.databaseSession) return;
   dragCopy = undefined;
   if (!props.active || props.settingsVisible) return;
   const shortcuts = generalSettings.value.canvasShortcuts;
@@ -250,7 +335,15 @@ flow.onNodeDragStart(({ event, nodes }) => {
   }
 });
 flow.onNodeDrag(() => dragCopy?.update());
+flow.onSelectionDragStop(({ nodes }) => {
+  if (!props.databaseSession) return;
+  for (const node of nodes) void props.databaseSession.moveNode(node.id, { ...node.position }).catch(error => ElMessage.error(error.message));
+});
 flow.onNodeDragStop(({ nodes }) => {
+  if (props.databaseSession) {
+    for (const node of nodes) void props.databaseSession.moveNode(node.id, { ...node.position }).catch(error => ElMessage.error(error.message));
+    return;
+  }
   const copy = dragCopy;
   dragCopy = undefined;
   if (copy) copy.finish();
@@ -263,15 +356,16 @@ const { canUndo, canRedo } = canvasHistory;
 provide("batchCanvasHistory", canvasHistory.batch);
 const getNodeTools = useNodeToolsContext();
 const { addNodes, addEdges, removeEdges, findEdge, findNode, toObject, viewport, screenToFlowCoordinate } = flow;
-provide("copyNodeToClipboard", async (node: Parameters<typeof copyNodeToClipboard>[0]) => {
+if (!props.databaseSession) provide("copyNodeToClipboard", async (node: Parameters<typeof copyNodeToClipboard>[0]) => {
   const directory = project.value?.directory;
   if (!directory) throw new Error("请先选择工作目录");
   if (await copyImageNodeToClipboard(directory, node)) return;
   await copyNodeToClipboard(node, directory);
 });
 provide("retainNodeFiles", true);
+if (props.databaseSession) provide("nodePersistence", props.databaseSession.persistence);
 provide("selectionConnection", shallowRef<NodeConnectionFeedback>());
-provide("saveNodeToAssets", (label: string, outputs: { label: string; output: NodeOutput }[]) => assetLibraryRef.value?.openSave(label, outputs));
+if (!props.databaseSession) provide("saveNodeToAssets", (label: string, outputs: { label: string; output: NodeOutput }[]) => assetLibraryRef.value?.openSave(label, outputs));
 let canvasController = new AbortController();
 let workspaceController = new AbortController();
 const createCanvasContext = useCanvasTools({
@@ -285,6 +379,7 @@ const createCanvasContext = useCanvasTools({
   resolveCanvasContext: id => props.resolveCanvasContext?.(id),
 });
 function getCanvasContext() {
+  if (props.databaseSession) return undefined;
   return canvasId.value || canvasMenuRef.value?.initialized ? createCanvasContext(canvasId.value, canvasController.signal, workspaceController.signal) : undefined;
 }
 const canvasReady = computed(() => !!canvasId.value && !nodeListLoading.value && nodeLoads.size === 0);
@@ -296,6 +391,7 @@ defineExpose({ canvasId, canvasReady, getCanvasContext, addNodeAtPointer, readDo
   },
   syncCanvasPath: (previous: string, target: string) => canvasMenuRef.value?.syncCanvasPath(previous, target),
   getMentionNodes: () => flow.nodes.value, findMentionNode: flow.findNode,
+  getSelectedNodeIds: () => flow.getSelectedNodes.value.map(node => node.id),
   getRetainedNodes: canvasHistory.getRetainedNodes,
   get canvasListReady() { return canvasMenuRef.value?.initialized ?? false; },
   get saveBusy() { return savePaused; }, get loadError() { return canvasMenuRef.value?.loadError ?? ""; },
@@ -519,7 +615,7 @@ function openNodeMenu(event: MouseEvent) {
 }
 
 function createEmptyNode(type: string) {
-  if (!props.active || props.settingsVisible || !project.value?.directory || !canvasReady.value || flow.getNodes.value.length) return;
+  if (!props.active || props.settingsVisible || props.databaseBlocked || (!props.databaseSession && !project.value?.directory) || !canvasReady.value || flow.getNodes.value.length) return;
   const rect = canvasElement.value?.getBoundingClientRect();
   if (!rect) return;
   const center = screenToFlowCoordinate({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
@@ -527,7 +623,7 @@ function createEmptyNode(type: string) {
 }
 
 function addNodeAtPointer() {
-  if (!props.active || props.settingsVisible || !project.value?.directory || !canvasReady.value) return;
+  if (!props.active || props.settingsVisible || props.databaseBlocked || (!props.databaseSession && !project.value?.directory) || !canvasReady.value) return;
   const rect = canvasElement.value?.getBoundingClientRect();
   if (!rect) return;
   const position = pointerPosition ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
@@ -581,6 +677,7 @@ const saveCanvas = debounce((directory: string, fileName: string) => {
 }, 500);
 
 function scheduleCanvasSave() {
+  if (props.databaseSession) return;
   if (saveCancelled) return;
   canvasDirty.value = true;
   saveRevision++;
@@ -593,6 +690,7 @@ function scheduleCanvasSave() {
 }
 
 function scheduleCanvasChange() {
+  if (props.databaseSession) return;
   scheduleCanvasSave();
   canvasHistory.record();
 }
@@ -614,6 +712,7 @@ const edgeRuntimeFields = new Set(["data", "selected", "sourceNode", "targetNode
 watch(
   () => [...flow.nodes.value, ...flow.edges.value],
   (elements) => {
+    if (props.databaseSession) return;
     const current = new Set<Node | Edge>(elements);
     for (const [element, stop] of elementSaveWatchers) {
       if (!current.has(element)) {
@@ -685,6 +784,7 @@ watch(() => props.active, (active) => {
 }, { flush: "sync" });
 
 function flushCanvasSave(action?: () => Promise<void>): Promise<void> {
+  if (props.databaseSession) return props.databaseSession.flush().then(() => action?.());
   // ACT: 完整保存及其文件操作串行执行，重命名暂停期间的显式保存也必须等待。
   const next = flushing.then(() => saveCanvasState(action)).then(() => { canvasSaveError.value = ""; }, error => {
     canvasSaveError.value = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data.message || error.message : error instanceof Error ? error.message : "画布保存失败";
@@ -976,12 +1076,21 @@ function updateCanvasKeys(event: KeyboardEvent) {
     if (panKeyPressed.value || nativeClipboardKey) event.preventDefault();
     return;
   }
-  if (!canvasId.value || !project.value?.directory) return;
+  if (!canvasId.value || (!props.databaseSession && !project.value?.directory)) return;
   if (action === "copy" && (!flow.getSelectedNodes.value.length || window.getSelection()?.toString())) return;
   // 桌面快捷键直接复用原生剪贴板桥接；浏览器 Ctrl/Cmd+V 保留原生事件，避免额外读取权限。
   if (!isDesktop && action === "paste" && event.code === "KeyV" && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) return;
   event.preventDefault();
   if (event.repeat) return;
+  if (props.databaseSession) {
+    if (action === "delete") void nodeMenuRef.value?.deleteSelection([...flow.getSelectedNodes.value]);
+    else if (action === "addNode") addNodeAtPointer();
+    else if (action === "moveTool" || action === "handTool") selectedTool.value = action === "handTool" ? "hand" : "move";
+    else if (action === "arrange") void canvasControlsRef.value?.arrangeNodes();
+    else if (action === "search") nodeSearchRef.value?.open();
+    else if (action === "zoomIn" || action === "zoomOut" || action === "fitView") void flow[action]();
+    return;
+  }
   if (action === "delete") {
     const nodes = [...flow.getSelectedNodes.value];
     const menu = nodeMenuRef.value;
@@ -1058,12 +1167,12 @@ const nodeWindow = window as typeof window & {
 };
 nodeWindow.toonflowNodeHost = { vue: vueRuntime, vueFlow: vueFlowRuntime, elementPlus: elementPlusRuntime, three: threeRuntime, ai: { runAgentLoop, createAssistantMessageEventStream } };
 provide("nodeConfig", (nodeType: string) => nodeConfigs.value[nodeType] ?? {});
-provide("workspaceFiles", () => {
+if (!props.databaseSession) provide("workspaceFiles", () => {
   const directory = project.value?.directory;
   if (!directory) throw new Error("请先选择工作目录");
   return useWorkspaceFiles(directory);
 });
-provide("workspaceDirectory", () => {
+if (!props.databaseSession) provide("workspaceDirectory", () => {
   const directory = project.value?.directory;
   if (!directory) throw new Error("请先选择工作目录");
   return directory;
@@ -1131,7 +1240,7 @@ async function loadRemoteNodes(reloadName?: string) {
       return true;
     });
     nodeConfigs.value = Object.fromEntries(nodes.map(node => [`remote-${node.name}`, node.config ?? {}]));
-    const enabledNodes = nodes.filter(node => node.enabled !== false);
+    const enabledNodes = nodes.filter(node => node.enabled !== false && (!props.databaseSession || ["textNode", "imageNode", "videoNode", "audioNode", "imageGenerationNode", "videoGenerationNode", "audioGenerationNode", "director3dNode"].includes(node.name)));
     // 节点各自加载完成后即可出现在菜单中，不等待其他节点的脚本。
     nodeOptions.value = enabledNodes.map(node => ({ type: `remote-${node.name}`, label: node.displayName }))
       .sort((left, right) => left.type.localeCompare(right.type));
@@ -1163,18 +1272,6 @@ async function loadRemoteNodes(reloadName?: string) {
   }
 }
 
-const defaultEdgeOptions = markRaw({
-  type: "simple-bezier",
-  animated: false,
-  class: ({ sourceNode, targetNode }: GraphEdge) => {
-    if (!sourceNode.selected && !sourceNode.dragging && !targetNode.selected && !targetNode.dragging) return "";
-    return ["edgeNodeActive", generalSettings.value.canvasEdgeColorMode !== "none" && "edgeActive", generalSettings.value.canvasEdgeAnimationEnabled && "animated"].filter(Boolean).join(" ");
-  },
-  focusable: false,
-  selectable: false,
-  updatable: false,
-  interactionWidth: 40,
-});
 </script>
 
 <style lang="scss" scoped>

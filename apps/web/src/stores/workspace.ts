@@ -4,15 +4,18 @@ import axios from "axios";
 import type { AgentAttachment } from "@/components/agent/types";
 
 export type Project = {
+  mode?: "file";
   directory: string;
   name: string;
   lastOpenedAt: number;
 };
+export type DatabaseProject = { mode: "database"; projectId: string; directory?: never; name: string; lastOpenedAt: number };
 
 export const useWorkspaceStore = defineStore("workspace", () => {
-  const project = ref<Project | null>(null);
+  const project = ref<Project | DatabaseProject | null>(null);
   const projectList = ref<Project[]>([]);
   const pendingAgentMessage = ref<{ directory: string; prompt: string; attachments?: AgentAttachment[]; model: string; reasoningEffort: string } | null>(null);
+  const pendingDatabaseAgentMessage = ref<{ projectId: string; prompt: string; attachments: AgentAttachment[] } | null>(null);
 
   async function openProject(path: string, previousDirectory = path, signal?: AbortSignal) {
     const { data } = await axios.get<{ code: number; data?: { directory: string }; message?: string }>("/api/workspaces/check", {
@@ -24,7 +27,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     pendingAgentMessage.value = null;
     const existing = projectList.value.find(project => project.directory === previousDirectory)
       ?? projectList.value.find(project => project.directory === checkedDirectory);
-    project.value = { directory: checkedDirectory, name: existing?.name || checkedDirectory.split(/[\\/]/).filter(Boolean).at(-1) || checkedDirectory, lastOpenedAt: Date.now() };
+    project.value = { mode: "file", directory: checkedDirectory, name: existing?.name || checkedDirectory.split(/[\\/]/).filter(Boolean).at(-1) || checkedDirectory, lastOpenedAt: Date.now() };
     projectList.value = [
       project.value,
       ...projectList.value.filter(item => item.directory !== previousDirectory && item.directory !== checkedDirectory),
@@ -43,7 +46,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (project.value?.directory === path) project.value = null;
   }
 
-  return { project, projectList, pendingAgentMessage, openProject, renameProject, removeProject };
+  function openDatabaseProject(value: { id: string; name: string }) {
+    pendingAgentMessage.value = null;
+    project.value = { mode: "database", projectId: value.id, name: value.name, lastOpenedAt: Date.now() };
+  }
+
+  return { project, projectList, pendingAgentMessage, pendingDatabaseAgentMessage, openProject, openDatabaseProject, renameProject, removeProject };
 }, {
   persist: {
     key: "toonflow.projectList",

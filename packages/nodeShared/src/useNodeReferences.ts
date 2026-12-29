@@ -3,10 +3,14 @@ import { useNode, useVueFlow } from "@vue-flow/core";
 import type { NodeData } from "@toonflow/nodes-scaffold/connection";
 import { useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
 import type { NodeInputValue } from "@toonflow/nodes-scaffold/values";
+import { useNodePersistence } from "@toonflow/nodes-scaffold/nodePersistence";
+import { showNodeError } from "./showNodeError";
 
 export function useNodeReferences(handleId = "in") {
+  const persistence = useNodePersistence();
   const { id, node } = useNode<NodeData & { referenceOrder?: Record<string, string[]> }>();
-  const { removeEdges } = useVueFlow();
+  const flow = useVueFlow();
+  const { removeEdges } = flow;
   const inputValues = ref<NodeInputValue[]>([]);
   const previews = ref(new Map<string, string>());
   const refList = computed({
@@ -42,9 +46,19 @@ export function useNodeReferences(handleId = "in") {
   }
 
   function removeReference(item: NodeInputValue) {
+    if (persistence) {
+      const edges = useEdgesForReference(item);
+      void persistence.removeEdges(edges).catch(error => showNodeError(error, "移除引用失败"));
+      return;
+    }
     removeEdges(edges => edges.filter(edge =>
       edge.target === id && edge.targetHandle === handleId && edge.source === item.source && edge.sourceHandle === item.sourceHandle
     ));
+  }
+
+  function useEdgesForReference(item: NodeInputValue) {
+    return flow.edges.value.filter(edge => edge.target === id && edge.targetHandle === handleId
+      && edge.source === item.source && edge.sourceHandle === item.sourceHandle).map(edge => edge.id);
   }
 
   return { refList, referenceMentions, setReferencePreview, removeReference };

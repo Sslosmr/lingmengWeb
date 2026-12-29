@@ -9,15 +9,15 @@
           <div class="historyList" aria-label="历史文件">
             <button
               v-for="item in pageItems"
-              :key="item.url"
+              :key="item.key"
               type="button"
               class="historyItem"
-              :class="{ selected: selected?.url === item.url }"
-              :aria-pressed="selected?.url === item.url"
-              :title="item.url"
+              :class="{ selected: selected?.key === item.key }"
+              :aria-pressed="selected?.key === item.key"
+              :title="item.label"
               @click="selected = item">
-              <span class="fileName">{{ item.url.split('/').at(-1) }}</span>
-              <span v-if="item.url === current?.url.replaceAll('\\', '/')" class="currentLabel">当前结果</span>
+              <span class="fileName">{{ item.label }}</span>
+              <span v-if="item.key === currentKey" class="currentLabel">当前结果</span>
             </button>
           </div>
           <div class="historyPreview" v-loading="!!selected && !previewReady && !previewError">
@@ -28,10 +28,11 @@
         </div>
         <el-pagination v-model:currentPage="page" :pageSize="pageSize" :total="items.length" layout="prev, pager, next" hideOnSinglePage />
       </template>
+      <el-alert v-if="selectError" :title="selectError" type="error" :closable="false" />
     </div>
     <template #footer>
       <el-button @click="visible = false">关闭</el-button>
-      <el-button type="primary" :disabled="disabled || loading || !selected || !previewUrl || !previewReady || !!previewError" @click="selectOutput">设为当前结果</el-button>
+      <el-button type="primary" :loading="selecting" :disabled="disabled || loading || !selected || !previewUrl || !previewReady || !!previewError" @click="selectOutput">设为当前结果</el-button>
     </template>
   </el-dialog>
 </template>
@@ -41,21 +42,28 @@ import { computed, ref, watch } from "vue";
 import { useNode } from "@vue-flow/core";
 import { ElAlert, ElButton, ElDialog, ElEmpty, ElLoading, ElPagination } from "element-plus";
 import { IconHistory } from "@tabler/icons-vue";
+import { useNodePersistence } from "@toonflow/nodes-scaffold/nodePersistence";
 import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { NodeMediaValue } from "@toonflow/nodes-scaffold/values";
+
+type HistoryItem = { key: string; label: string; file: NodeMediaValue | { assetId: string } };
 
 const props = defineProps<{ mediaType: "image" | "video"; current?: NodeMediaValue; disabled?: boolean }>();
 const emit = defineEmits<{ select: [value: NodeMediaValue] }>();
 const vLoading = ElLoading.directive;
 const { id } = useNode();
+const persistence = useNodePersistence();
 const files = useNodeFiles();
 const visible = ref(false);
 const loading = ref(false);
+const selecting = ref(false);
 const loadError = ref("");
+const selectError = ref("");
 const previewError = ref("");
 const previewReady = ref(false);
-const items = ref<NodeMediaValue[]>([]);
-const selected = ref<NodeMediaValue>();
+const items = ref<HistoryItem[]>([]);
+const selected = ref<HistoryItem>();
+const currentKey = computed(() => persistence ? props.current?.assetId : props.current?.url.replaceAll("\\", "/"));
 const page = ref(1);
 const pageSize = 20;
 const pageItems = computed(() => items.value.slice((page.value - 1) * pageSize, page.value * pageSize));
@@ -64,11 +72,32 @@ const mimeTypes: Record<string, string> = {
   avif: "image/avif", apng: "image/apng", bmp: "image/bmp", svg: "image/svg+xml", ico: "image/x-icon", tif: "image/tiff", tiff: "image/tiff",
   mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime", mkv: "video/x-matroska", avi: "video/x-msvideo", ogv: "video/ogg",
 };
-const previewFile = computed(() => visible.value ? selected.value : undefined);
+const previewFile = computed(() => visible.value ? selected.value?.file : undefined);
 watch(previewFile, () => { previewError.value = ""; }, { flush: "sync" });
 // ACT: 目录列表仅保存路径，每页显示 20 条，只读取选中文件；海量目录需服务端分页时再扩展 list。
 const previewUrl = files.useFileUrl(previewFile, () => { previewError.value = "历史文件读取失败，文件可能已被移动或删除"; });
 watch([previewFile, previewUrl], () => { previewReady.value = false; }, { flush: "sync" });
+
+async function listFiles(): Promise<HistoryItem[]> {
+  const { entries } = await files.getWorkspaceFiles().list(`assets/${id}`).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
+    if (error.response?.data?.data?.code !== "ENOENT") throw error;
+    return { entries: [] };
+  });
+  const results = new Map<string, HistoryItem>();
+  for (const entry of entries) {
+    const mimeType = mimeTypes[entry.name.split(".").at(-1)?.toLowerCase() ?? ""];
+    if (entry.type === "file" && mimeType?.startsWith(`${props.mediaType}/`)) {
+      const url = entry.path.replaceAll("\\", "/");
+      results.set(url, { key: url, label: entry.name, file: { url, mimeType } });
+    }
+  }
+  // ACT: 副本可能引用原节点文件。只补当前结果，不继承原目录的全部历史。
+  if (props.current && currentKey.value) {
+    const url = currentKey.value;
+    results.set(url, { key: url, label: url.split("/").at(-1) ?? url, file: { ...props.current, url } });
+  }
+  return [...results.values()].sort((left, right) => left.key.localeCompare(right.key, "zh-CN", { numeric: true }));
+}
 
 watch(() => props.disabled, disabled => { if (disabled) visible.value = false; });
 watch(visible, async (open, _previous, onCleanup) => {
@@ -77,29 +106,22 @@ watch(visible, async (open, _previous, onCleanup) => {
   items.value = [];
   selected.value = undefined;
   loadError.value = "";
+  selectError.value = "";
   page.value = 1;
   if (!open) return;
   loading.value = true;
   try {
-    const { entries } = await files.getWorkspaceFiles().list(`assets/${id}`).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
-      if (error.response?.data?.data?.code !== "ENOENT") throw error;
-      return { entries: [] };
-    });
+    const results = persistence ? persistence.listGenerationResults(id).map(({ assetId, createdAt }) => ({
+      key: assetId, label: `${new Date(createdAt).toLocaleString()} · ${assetId.slice(0, 8)}`, file: { assetId },
+    })) : await listFiles();
     if (cancelled) return;
-    const results = new Map<string, NodeMediaValue>();
-    for (const entry of entries) {
-      const mimeType = mimeTypes[entry.name.split(".").at(-1)?.toLowerCase() ?? ""];
-      if (entry.type === "file" && mimeType?.startsWith(`${props.mediaType}/`)) {
-        const url = entry.path.replaceAll("\\", "/");
-        results.set(url, { url, mimeType });
-      }
+    if (persistence && props.current?.assetId && !results.some(item => item.key === currentKey.value)) {
+      results.unshift({ key: props.current.assetId, label: "已绑定素材", file: props.current });
     }
-    // ACT: 副本使用新 ID，但当前结果仍可能引用原节点文件；只补当前结果，不继承原目录的全部历史。
-    const current = props.current && { ...props.current, url: props.current.url.replaceAll("\\", "/") };
-    if (current) results.set(current.url, current);
-    items.value = [...results.values()].sort((left, right) => left.url.localeCompare(right.url, "zh-CN", { numeric: true }));
-    selected.value = current ?? items.value[0];
-    page.value = Math.floor(Math.max(0, items.value.findIndex(item => item.url === selected.value?.url)) / pageSize) + 1;
+    items.value = results;
+    const index = Math.max(0, results.findIndex(item => item.key === currentKey.value));
+    selected.value = results[index];
+    page.value = Math.floor(index / pageSize) + 1;
   } catch (error) {
     if (!cancelled) {
       const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
@@ -110,10 +132,20 @@ watch(visible, async (open, _previous, onCleanup) => {
   }
 });
 
-function selectOutput() {
-  if (props.disabled || loading.value || !selected.value || !previewUrl.value || !previewReady.value || previewError.value) return;
-  emit("select", { ...selected.value });
-  visible.value = false;
+async function selectOutput() {
+  const item = selected.value;
+  if (props.disabled || loading.value || selecting.value || !item || !previewUrl.value || !previewReady.value || previewError.value) return;
+  selecting.value = true;
+  selectError.value = "";
+  try {
+    if (persistence) await persistence.bindAsset(id, props.mediaType, item.key);
+    else if ("url" in item.file) emit("select", { ...item.file });
+    visible.value = false;
+  } catch (error) {
+    selectError.value = error instanceof Error ? error.message : "切换结果失败";
+  } finally {
+    selecting.value = false;
+  }
 }
 </script>
 

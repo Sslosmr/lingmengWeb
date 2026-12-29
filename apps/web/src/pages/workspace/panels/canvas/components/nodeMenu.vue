@@ -1,11 +1,11 @@
 <template>
   <selectionHandle
-    v-if="!singleGroupSelected"
+    v-if="!createNode && !singleGroupSelected"
     ref="selectionHandleRef"
     @start="startSelectionConnection"
     @release="(event, nodes) => openMenu(event, true, [], undefined, nodes)" />
   <selectionHandle
-    v-for="group in groups"
+    v-for="group in createNode ? [] : groups"
     :key="group.id"
     ref="groupHandleRefs"
     :nodes="[group]"
@@ -30,10 +30,10 @@
         @focus.self="menuLevel === 'nodes' && nodeMenuItemsRef?.focusFirst()"
         :aria-label="menuLevel === 'selection' ? '选区操作' : menuLevel === 'arrange' ? '整理选中节点' : menuLevel === 'actions' ? '操作菜单' : '添加节点'">
         <template v-if="menuLevel === 'selection'">
-          <el-dropdown-item command="duplicateSelection" :icon="IconCopyPlus" :disabled="selectionBusy || deleting || !selectedNodes.length">
+          <el-dropdown-item v-if="!createNode" command="duplicateSelection" :icon="IconCopyPlus" :disabled="selectionBusy || deleting || !selectedNodes.length">
             创建副本
           </el-dropdown-item>
-          <el-dropdown-item command="arrange" :icon="IconLayoutGrid" :disabled="!canArrangeSelection">
+          <el-dropdown-item v-if="!createNode" command="arrange" :icon="IconLayoutGrid" :disabled="!canArrangeSelection">
             <span>整理选中节点</span>
             <icon-chevron-right class="nextIcon" :size="14" />
           </el-dropdown-item>
@@ -52,18 +52,20 @@
           <el-dropdown-item command="grid" :icon="IconLayoutGrid" :disabled="!canArrangeSelection">宫格排列</el-dropdown-item>
         </template>
         <template v-else-if="menuLevel === 'actions'">
-          <el-dropdown-item command="upload" :icon="IconUpload" :disabled="!uploadFiles">上传</el-dropdown-item>
+          <el-dropdown-item v-if="!createNode || uploadFiles" command="upload" :icon="IconUpload" :disabled="!uploadFiles">上传</el-dropdown-item>
           <el-dropdown-item command="nodes" :icon="IconPlus">
             <span>添加节点</span>
             <icon-chevron-right class="nextIcon" :size="14" />
           </el-dropdown-item>
-          <el-divider />
-          <el-dropdown-item command="undo" :icon="IconArrowBackUp" :disabled="!canUndo">撤销</el-dropdown-item>
-          <el-dropdown-item command="redo" :icon="IconArrowForwardUp" :disabled="!canRedo">重做</el-dropdown-item>
-          <el-divider />
-          <el-dropdown-item command="paste" :icon="IconClipboard" :disabled="!pasteNode || pasting">
-            {{ pasting ? "粘贴中…" : "粘贴" }}
-          </el-dropdown-item>
+          <template v-if="!createNode">
+            <el-divider />
+            <el-dropdown-item command="undo" :icon="IconArrowBackUp" :disabled="!canUndo">撤销</el-dropdown-item>
+            <el-dropdown-item command="redo" :icon="IconArrowForwardUp" :disabled="!canRedo">重做</el-dropdown-item>
+            <el-divider />
+            <el-dropdown-item command="paste" :icon="IconClipboard" :disabled="!pasteNode || pasting">
+              {{ pasting ? "粘贴中…" : "粘贴" }}
+            </el-dropdown-item>
+          </template>
         </template>
         <template v-else>
           <el-dropdown-item v-if="!directNodes" command="actions" :icon="IconChevronLeft">返回操作菜单</el-dropdown-item>
@@ -87,7 +89,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, type Component } from "vue";
-import { useVueFlow, type ConnectingHandle, type GraphNode, type HandleType } from "@vue-flow/core";
+import { useVueFlow, type ConnectingHandle, type GraphNode, type HandleType, type XYPosition } from "@vue-flow/core";
 import { isTypeCompatible, useNodeEvent, validateConnection, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { ElMessage } from "element-plus";
 import type { DropdownInstance } from "element-plus";
@@ -114,7 +116,7 @@ import {
   IconLayoutGrid,
 } from "@tabler/icons-vue";
 
-const { remoteNodes = [], pasteNode, uploadFiles, canUndo = false, canRedo = false, selectionBusy = false, batchHistory } = defineProps<{
+const { remoteNodes = [], pasteNode, uploadFiles, canUndo = false, canRedo = false, selectionBusy = false, batchHistory, disabled = false, createNode, createEdge, deleteNodes } = defineProps<{
   remoteNodes?: { type: string; label: string }[];
   pasteNode?: (position: { x: number; y: number }) => Promise<boolean>;
   uploadFiles?: (position: { x: number; y: number }) => void;
@@ -122,6 +124,10 @@ const { remoteNodes = [], pasteNode, uploadFiles, canUndo = false, canRedo = fal
   canRedo?: boolean;
   selectionBusy?: boolean;
   batchHistory?: (action: () => Promise<void>) => Promise<void>;
+  disabled?: boolean;
+  createNode?: (id: string, type: string, position: XYPosition) => Promise<void>;
+  createEdge?: (connection: { source: string; target: string; sourceHandle: string; targetHandle: string }) => Promise<void>;
+  deleteNodes?: (ids: string[]) => Promise<void>;
 }>();
 const emit = defineEmits<{ history: []; undo: []; redo: []; duplicateSelection: [] }>();
 const menu = ref<DropdownInstance>();
@@ -133,6 +139,7 @@ const menuLevel = ref<"actions" | "nodes" | "selection" | "arrange">("actions");
 const selectedNodes = shallowRef<GraphNode[]>([]);
 const deleting = ref(false);
 const pasting = ref(false);
+const creating = ref(false);
 const directNodes = ref(false);
 const menuAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const flow = useVueFlow();
@@ -230,6 +237,7 @@ flow.onConnectEnd((event) => {
 });
 
 async function openMenu(event: MouseEvent | TouchEvent, nodesOnly = false, selection: GraphNode[] = [], handle?: DraggedHandle, group: GraphNode[] = []) {
+  if (disabled || creating.value) return;
   event.preventDefault();
   event.stopPropagation();
   emit("history");
@@ -274,6 +282,7 @@ async function addNode(type: string, position: { x: number; y: number }) {
 }
 
 async function handleCommand(command: unknown) {
+  if (disabled || creating.value) return;
   if (command === "nodes" || command === "actions" || command === "selection" || command === "arrange") {
     if (command === "arrange" && !canArrangeSelection.value) return;
     menuLevel.value = command;
@@ -300,15 +309,12 @@ async function handleCommand(command: unknown) {
     else emit("redo");
     return;
   }
-  if (batchHistory) {
-    try {
-      await batchHistory(() => runCommand(command));
-    } catch (error) {
-      ElMessage.error(error instanceof Error ? error.message : "画布操作失败");
-    }
-    return;
+  try {
+    if (batchHistory) await batchHistory(() => runCommand(command));
+    else await runCommand(command);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "画布操作失败");
   }
-  await runCommand(command);
 }
 
 async function runCommand(command: unknown) {
@@ -339,7 +345,11 @@ async function runCommand(command: unknown) {
   if (handle && flow.findNode(handle.node.id) !== handle.node) return;
   if (group.some(source => flow.findNode(source.id) !== source)) return;
   const id = crypto.randomUUID();
-  addNodes({ id, type: node.type, position: { ...nodePosition }, data: { label: node.label } });
+  if (createNode) {
+    creating.value = true;
+    try { await createNode(id, node.type, { ...nodePosition }); await nextTick(); }
+    finally { creating.value = false; }
+  } else addNodes({ id, type: node.type, position: { ...nodePosition }, data: { label: node.label } });
   if (!handle && !group.length) {
     flow.removeSelectedElements();
     flow.nodesSelectionActive.value = false;
@@ -392,14 +402,15 @@ async function runCommand(command: unknown) {
         targetNode.connectable !== false &&
         validateConnection(item, { sourceNode, targetNode, nodes: flow.getNodes.value, edges: flow.getEdges.value })
     );
-  if (connection) flow.addEdges(connection);
+  if (connection && createEdge) await createEdge(connection);
+  else if (connection) flow.addEdges(connection);
   else ElMessage.warning("节点已创建，但没有兼容的端口可连接");
   clearConnection();
   menu.value?.handleClose();
 }
 
 async function deleteSelection(selection = selectedNodes.value) {
-  if (selectionBusy || deleting.value) return;
+  if (disabled || selectionBusy || deleting.value) return;
   const nodes = getSelectionTree(selection.filter(node => node.deletable !== false), flow.getNodes.value).reverse();
   const nodeIds = new Set(nodes.filter(node => node.deletable !== false).map(node => node.id));
   deleting.value = true;
@@ -413,8 +424,9 @@ async function deleteSelection(selection = selectedNodes.value) {
       if (node.deletable === false || flow.findNode(node.id) !== node) continue;
       await useNodeEvent(node.id, flow).emit("delete");
       if (flow.getNodes.value.some(item => item.parentNode === node.id)) throw new Error("分组内容已变化，请重新删除");
-      if (flow.findNode(node.id) === node) flow.removeNodes(node.id, true);
+      if (!deleteNodes && flow.findNode(node.id) === node) flow.removeNodes(node.id, true);
     }
+    if (deleteNodes) await deleteNodes(nodes.filter(node => nodeIds.has(node.id) && flow.findNode(node.id) === node).map(node => node.id));
     menu.value?.handleClose();
   } catch (error) {
     const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;

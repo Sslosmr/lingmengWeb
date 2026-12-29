@@ -70,7 +70,7 @@
         <span>{{ cancelling ? '正在取消并清理文件…' : '正在处理视频…' }}</span>
       </div>
       <div class="panelActions">
-        <el-button :disabled="cancelling" @click="processing ? cancel() : visible = false">{{ processing ? '取消处理' : '取消' }}</el-button>
+        <el-button v-if="!persistence || !processing" :disabled="cancelling" @click="processing ? cancel() : visible = false">{{ processing ? '取消处理' : '取消' }}</el-button>
         <el-button type="primary" :loading="processing" :disabled="disabled || !file || (action === 'trim' && !validRange)" @click="run">{{ actionLabels[action] }}</el-button>
       </div>
     </div>
@@ -81,7 +81,8 @@
 import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
 import { useNode, useVueFlow, type Node } from "@vue-flow/core";
 import { ElButton, ElDialog, ElMessage, ElProgress } from "element-plus";
-import { useNodeFiles, useNodeFfmpeg, useNodeEvent, type WorkspaceFiles, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import { useNodeFiles, useNodeFfmpeg, useNodeEvent, useNodePersistence, type WorkspaceFiles, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import { placeMediaNodes } from "@toonflow/node-shared/mediaNodeLayout";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { processVideo } from "../videoProcessing";
 
@@ -89,6 +90,7 @@ const props = defineProps<{ file?: NodeMediaValue; src: string; disabled?: boole
 const { node } = useNode();
 const { addNodes, findNode, getNodes, nodeTypes } = useVueFlow();
 const files = useNodeFiles();
+const persistence = useNodePersistence();
 const loadFfmpeg = useNodeFfmpeg();
 const nodeEvent = useNodeEvent();
 const getCanvas = inject<(() => { id: string } | undefined) | undefined>("canvas", undefined);
@@ -119,7 +121,7 @@ let thumbnailTimer: number | undefined;
 let drag: { pointerId: number; target: HTMLElement; x: number; time: number; width: number } | undefined;
 
 function cancel() {
-  if (!controller) return;
+  if (!controller || persistence) return;
   cancelling.value = true;
   controller.abort();
 }
@@ -131,7 +133,7 @@ function reset() {
   duration.value = 0;
 }
 
-watch(() => props.file?.url, reset, { flush: "sync" });
+watch([() => props.file?.url, () => props.file?.assetId], reset, { flush: "sync" });
 watch(() => props.src, reset, { flush: "sync" });
 watch(() => props.disabled, disabled => { if (disabled) reset(); }, { flush: "sync" });
 watch(() => getCanvas?.()?.id, reset, { flush: "sync" });
@@ -291,7 +293,7 @@ async function process() {
   const operation = action.value;
   const requiredTypes = operation === "extractAudio" ? ["remote-audioNode"] : operation === "trim" ? ["remote-videoNode"] : ["remote-videoNode", "remote-audioNode"];
   if (requiredTypes.some(type => !nodeTypes?.value?.[type])) return void ElMessage.error("请先启用所需的视频或音频节点插件");
-  const source = props.file!.url;
+  const source = props.file!;
   const clipStart = start.value;
   const clipEnd = end.value;
   const current = controller = new AbortController();
@@ -301,12 +303,25 @@ async function process() {
   const outputs = requiredTypes.map(type => {
     const id = crypto.randomUUID();
     const audio = type === "remote-audioNode";
-    return { id, type, audio, path: `assets/${id}/${audio ? "audio.m4a" : "video.mp4"}` };
+    const label = `${node.data.label || "视频"} · ${audio ? "音轨" : operation === "separate" ? "静音视频" : `${clipStart.toFixed(2)}–${clipEnd.toFixed(2)} 秒`}`;
+    return { id, type, audio, label, path: `assets/${id}/${audio ? "audio.m4a" : "video.mp4"}` };
   });
   const createdDirectories: string[] = [];
   let workspace: WorkspaceFiles | undefined;
   let committed = false;
   try {
+    if (persistence) {
+      if (!persistence.processMedia || !source.assetId) throw new Error("当前画布没有可处理的视频素材");
+      const rectangle = (item: typeof node) => ({ ...item.computedPosition, width: item.dimensions.width || 360, height: item.dimensions.height || 300 });
+      const positions = placeMediaNodes(rectangle(node), getNodes.value.map(rectangle),
+        outputs.map(output => ({ width: output.audio ? 342 : Math.max(302, node.dimensions.width - 18), height: 240 })));
+      await persistence.processMedia({ source: { nodeId: node.id, outputKey: "video", assetId: source.assetId },
+        edit: operation === "trim" ? { action: operation, start: clipStart, end: clipEnd } : { action: operation },
+        targets: outputs.map((output, index) => ({ nodeId: output.id, label: Array.from(output.label).slice(0, 200).join(""), position: positions[index]! })) });
+      visible.value = false;
+      ElMessage.success(`${actionLabels[operation]}完成，已生成 ${outputs.length} 个节点`);
+      return;
+    }
     workspace = files.getWorkspaceFiles();
     const ffmpeg = await loadFfmpeg(current.signal);
     current.signal.throwIfAborted();
@@ -318,7 +333,7 @@ async function process() {
       createdDirectories.push(directory);
     }
     current.signal.throwIfAborted();
-    const media = await processVideo(ffmpeg, source, {
+    const media = await processVideo(ffmpeg, source.url, {
       action: operation,
       audioPath: outputs.find(output => output.audio)?.path,
       videoPath: outputs.find(output => !output.audio)?.path,
@@ -339,7 +354,7 @@ async function process() {
       type: output.type,
       position: { x, y: y + index * 320 },
       data: {
-        label: `${node.data.label || "视频"} · ${output.audio ? "音轨" : operation === "separate" ? "静音视频" : `${clipStart.toFixed(2)}–${clipEnd.toFixed(2)} 秒`}`,
+        label: output.label,
         outputs: { [output.audio ? "audio" : "video"]: { dataType: output.audio ? "AUDIO" : "VIDEO", value: { url: output.path, mimeType: output.audio ? "audio/mp4" : "video/mp4" } } },
       },
     }));

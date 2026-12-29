@@ -5,7 +5,7 @@ const router = createRouter({
   routes: [
     {
       path: "/",
-      redirect: "/hello",
+      redirect: "/home",
     },
     {
       path: "/hello",
@@ -17,12 +17,17 @@ const router = createRouter({
       component: () => import("@/pages/home/index.vue"),
     },
     {
+      path: "/legacy",
+      component: () => import("@/pages/home/index.vue"),
+      props: { legacy: true },
+    },
+    {
       path: "/canvas",
       redirect: "/workspace",
     },
     {
       path: "/workspace",
-      component: () => import("@/pages/workspace/index.vue"),
+      component: () => import("@/pages/workspace/workspaceEntry.vue"),
     },
   ],
 });

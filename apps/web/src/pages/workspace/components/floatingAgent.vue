@@ -26,7 +26,15 @@
         tabindex="0"
         @pointerdown.stop="startInteraction($event, handle.edge)"
         @keydown="resizeWithKeyboard($event, handle.edge)" />
-      <agent v-model="visible">
+      <databaseConversation v-if="projectId" :key="projectId" :active="visible" :projectId="projectId" :canvasId="canvasId ?? ''" :flushCanvas="flushCanvas" @close="visible = false">
+        <template #menuActions>
+          <el-button text circle :aria-label="docked ? '切换为悬浮' : '停靠到右侧'" :title="docked ? '切换为悬浮' : '停靠到右侧'" @click="docked = !docked">
+            <icon-app-window-bottom-right v-if="docked" :size="16" aria-hidden="true" />
+            <icon-layout-sidebar-right v-else :size="16" aria-hidden="true" />
+          </el-button>
+        </template>
+      </databaseConversation>
+      <agent v-else v-model="visible">
         <template #menuActions>
           <el-button
             text
@@ -34,8 +42,8 @@
             :aria-label="docked ? '切换为悬浮' : '停靠到右侧'"
             :title="docked ? '切换为悬浮' : '停靠到右侧'"
             @click="docked = !docked">
-            <icon-app-window-bottom-right v-if="docked" :size="17" aria-hidden="true" />
-            <icon-layout-sidebar-right v-else :size="17" aria-hidden="true" />
+            <icon-app-window-bottom-right v-if="docked" :size="16" aria-hidden="true" />
+            <icon-layout-sidebar-right v-else :size="16" aria-hidden="true" />
           </el-button>
         </template>
       </agent>
@@ -47,7 +55,9 @@
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { IconLayoutSidebarRight, IconAppWindowBottomRight } from "@tabler/icons-vue";
 import agent from "@/components/agent/index.vue";
+import databaseConversation from "@/components/agent/databaseConversation.vue";
 
+defineProps<{ projectId?: string; canvasId?: string; flushCanvas?: () => Promise<void> }>();
 const visible = defineModel<boolean>({ default: false });
 const emit = defineEmits<{ resize: [width: number] }>();
 const docked = ref(false);
@@ -132,7 +142,7 @@ function resizeWithKeyboard(event: KeyboardEvent, edge: ResizeEdge) {
 
 function startMenuMove(event: PointerEvent) {
   const target = event.target as HTMLElement;
-  if (!target.closest(".agentMenu") || target.closest("button, input, textarea, select, a, [contenteditable], .el-input, .conversationTitle")) return;
+  if (!target.closest(".agentMenu, .conversationHeader") || target.closest("button, input, textarea, select, a, [contenteditable], .el-input, .conversationTitle")) return;
   startInteraction(event, "move");
 }
 

@@ -1,6 +1,7 @@
 import { inject, ref, toValue, watch, type MaybeRefOrGetter } from "vue";
 import type { NodeMediaValue } from "./values";
 import { useNodePreviewReady } from "./useNodePreviewReady";
+import { useNodePersistence, type AssetUrl } from "./nodePersistence";
 
 export interface WorkspaceFiles {
   list(path?: string): Promise<{ directory: string; entries: { name: string; path: string; type: "file" | "directory" }[] }>;
@@ -36,6 +37,7 @@ export async function uploadNodeFile(files: WorkspaceFiles, nodeId: string, file
 }
 
 export function useNodeFiles() {
+  const persistence = useNodePersistence();
   const createFiles = inject<(() => WorkspaceFiles) | undefined>("workspaceFiles", undefined);
   const retainNodeFiles = inject("retainNodeFiles", false);
 
@@ -58,13 +60,13 @@ export function useNodeFiles() {
     });
   }
 
-  function useFileUrl(file: MaybeRefOrGetter<NodeMediaValue | undefined>, onError: (error: unknown) => void) {
+  function useFileUrl(file: MaybeRefOrGetter<NodeMediaValue | { assetId: string } | undefined>, onError: (error: unknown) => void) {
     const fileUrl = ref("");
     const previewReady = useNodePreviewReady();
     watch([() => toValue(file), previewReady], async ([value, ready], _previous, onCleanup) => {
       let cancelled = false;
       let url = "";
-      let shared: ReturnType<NonNullable<WorkspaceFiles["acquireUrl"]>> | undefined;
+      let shared: AssetUrl | undefined;
       onCleanup(() => {
         cancelled = true;
         shared?.release();
@@ -73,6 +75,14 @@ export function useNodeFiles() {
       fileUrl.value = "";
       if (!value || !ready) return;
       try {
+        if (persistence) {
+          if (!value.assetId) throw new Error("数据库媒体缺少资源身份");
+          shared = persistence.acquireAssetUrl(value.assetId);
+          const sharedUrl = await shared.url;
+          if (!cancelled) fileUrl.value = sharedUrl;
+          return;
+        }
+        if (!("url" in value)) throw new Error("工作区媒体缺少文件路径");
         const files = getWorkspaceFiles();
         shared = files.acquireUrl?.(value.url, value.mimeType);
         if (shared) {

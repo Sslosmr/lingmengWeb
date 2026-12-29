@@ -59,13 +59,16 @@
 import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
 import { useNode, useVueFlow, type Node } from "@vue-flow/core";
 import { ElButton, ElInputNumber, ElMessage, ElPopover } from "element-plus";
-import { uploadNodeFile, useNodeFiles } from "@toonflow/nodes-scaffold/runtime";
+import { uploadNodeFile, useNodeFiles, useNodePersistence } from "@toonflow/nodes-scaffold/runtime";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
+import { useMediaDerivation } from "@toonflow/node-shared/useMediaDerivation";
 
 const props = defineProps<{ src: string; disabled?: boolean; active: boolean }>();
 const { node } = useNode();
 const { addNodes, findNode, getNodes, getSelectedNodes, nodeTypes, onNodeDragStart, onSelectionStart, onMoveStart } = useVueFlow();
 const files = useNodeFiles();
+const persistence = useNodePersistence();
+const derivation = useMediaDerivation();
 const getCanvas = inject<(() => { id: string } | undefined) | undefined>("canvas", undefined);
 const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("batchCanvasHistory", action => action());
 const visible = ref(false);
@@ -123,7 +126,8 @@ async function splitImage() {
   let workspace: ReturnType<typeof files.getWorkspaceFiles> | undefined;
   let committed = false;
   try {
-    workspace = files.getWorkspaceFiles();
+    if (!persistence) workspace = files.getWorkspaceFiles();
+    const assetId = node.data.outputs?.image?.value?.assetId;
     source.src = props.src;
     await source.decode();
     controller.signal.throwIfAborted();
@@ -131,6 +135,30 @@ async function splitImage() {
     if (width < columnCount || height < rowCount) throw new Error("图片尺寸小于切分行列数");
     const context = canvas.getContext("2d");
     if (!context) throw new Error("无法创建图片画布");
+    if (persistence) {
+      if (!assetId) throw new Error("来源图片缺少资源身份");
+      const tiles = Array.from({ length: rowCount * columnCount }, (_value, index) => {
+        const row = Math.floor(index / columnCount);
+        const column = index % columnCount;
+        const left = Math.floor(column * width / columnCount);
+        const top = Math.floor(row * height / rowCount);
+        return { left, top, width: Math.floor((column + 1) * width / columnCount) - left,
+          height: Math.floor((row + 1) * height / rowCount) - top, label: `${node.data.label || "图片"} · ${row + 1}-${column + 1}` };
+      });
+      await derivation.save({ nodeId: node.id, outputKey: "image", assetId }, tiles, async index => {
+        const tile = tiles[index]!;
+        canvas.width = tile.width;
+        canvas.height = tile.height;
+        context.drawImage(source, tile.left, tile.top, tile.width, tile.height, 0, 0, tile.width, tile.height);
+        const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error("图片切分失败")), "image/png"));
+        completed.value = index + 1;
+        return new File([blob], "tile.png", { type: "image/png" });
+      }, { columns: columnCount, signal: controller.signal });
+      committed = true;
+      visible.value = false;
+      ElMessage.success(`已切分为 ${tiles.length} 个图片节点`);
+      return;
+    }
     for (let row = 0; row < rowCount; row++) {
       for (let column = 0; column < columnCount; column++) {
         controller.signal.throwIfAborted();
@@ -144,7 +172,7 @@ async function splitImage() {
         controller.signal.throwIfAborted();
         const id = crypto.randomUUID();
         pendingIds.push(id);
-        const path = await uploadNodeFile(workspace, id, new File([blob], "tile.png", { type: "image/png" }));
+        const path = await uploadNodeFile(workspace!, id, new File([blob], "tile.png", { type: "image/png" }));
         controller.signal.throwIfAborted();
         nodes.push({
           id,

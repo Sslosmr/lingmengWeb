@@ -12,15 +12,15 @@
                   <h3>从一个想法开始</h3>
                 </div>
               </div>
-              <p class="welcomeDescription">聊聊你的故事、画面或镜头，让我们一起把想法落到画布上。</p>
-              <div class="welcomeSuggestions">
+              <p v-if="!databaseSession" class="welcomeDescription">聊聊你的故事、画面或镜头，让我们一起把想法落到画布上。</p>
+              <div v-if="!databaseSession" class="welcomeSuggestions">
                 <el-button v-for="item in welcomeSuggestions" :key="item.label" class="welcomeSuggestion" text bg :disabled="locked" :aria-label="`填入提示：${item.label}`" @click="fillPrompt(item.prompt)">
                   <component :is="item.icon" :size="19" aria-hidden="true" />
                   <span class="suggestionContent"><strong>{{ item.label }}</strong><span>{{ item.description }}</span></span>
                   <icon-arrow-up-right class="suggestionArrow" :size="15" aria-hidden="true" />
                 </el-button>
               </div>
-              <p class="welcomeHint">点击填入提示，也可以直接输入，或添加图片、视频和文档。</p>
+              <p v-if="!databaseSession" class="welcomeHint">点击填入提示，也可以直接输入，或添加图片、视频和文档。</p>
             </section>
           </template>
         </chat-item>
@@ -51,9 +51,12 @@
                       </template>
                       <messageMarkdown v-if="!(part.collapsed ?? true)" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
                     </chat-reasoning>
-                    <toolMessage v-else-if="part.type === 'tool' && !isBrowserTool(part.tool)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="copyMessage" />
-                    <messageMarkdown v-else-if="part.type === 'text' && part.content" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
+                    <toolMessage v-else-if="part.type === 'tool' && !isBrowserTool(part.tool)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" :loadRenderer="!databaseSession" @copy="copyMessage" />
+                    <messageMarkdown v-else-if="part.type === 'text' && part.content" :content="part.content" :streaming="!!item.streaming" :directory="directory" :projectId="databaseSession?.projectId" :citations="item.citations" />
                   </template>
+                  <div v-if="databaseSession && item.citations?.length && item.parts?.some(part => part.type === 'tool')" class="knowledgeSources">
+                    <knowledgeCitation v-for="citation in item.citations" :key="citation.evidenceId" :projectId="databaseSession.projectId" :citation="citation" />
+                  </div>
                   <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
                   <div v-if="item.role === 'user'" class="messageText"><mentionContent :content="item.content" :mentions="item.mentions" :directory="directory" /></div>
                   <div v-if="item.error" class="messageError" role="alert">{{ item.error }}</div>
@@ -67,10 +70,10 @@
               </template>
               <template v-else>
                 <el-button v-if="item.content" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="copyMessage(mentionPlainText(item.content, item.mentions))"><icon-copy :size="14" /></el-button>
-                <template v-if="item.role === 'user'">
+                <template v-if="item.role === 'user' && !databaseSession">
                   <el-button class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="editMessage(item)"><icon-pencil :size="14" /></el-button>
                 </template>
-                <el-button v-if="!item.report" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="deleteMessage(item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
+                <el-button v-if="!item.report && !databaseSession" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="deleteMessage(item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
               </template>
             </div>
             <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
@@ -79,6 +82,7 @@
       </div>
       <el-button v-if="messages.length && !atLatestMessage" class="scrollBottom" circle aria-label="回到最新消息" title="回到最新消息" @click="messageVirtualizer.scrollToEnd()"><icon-arrow-down :size="18" /></el-button>
     </div>
+    <slot name="status" />
     <div v-if="compacting" class="compactionStatus" role="status">
       <el-icon class="is-loading" aria-hidden="true"><icon-loader-2 :size="14" /></el-icon>
       <span>正在压缩上下文…</span>
@@ -113,11 +117,12 @@
       <teleport v-for="target in draftMentionTargets" :key="target.key" :to="target.element"><mentionThumbnail v-bind="mentionThumbnailProps(target.mention)" :directory="directory"><icon-photo :size="14" /></mentionThumbnail></teleport>
       <mentionContent ref="draftMentionPreview" :mentions="draftMentions" :directory="directory" removable @remove="removeDraftMention" />
       <div class="senderActions">
-        <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" :active="active" :disabled="disabled" />
-        <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="locked" @change="selectAttachments" />
-        <el-button text circle :disabled="locked" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" /></el-button>
-        <mentionMenu ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
-        <skillMenu ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
+        <slot name="composerActions" />
+        <modelPopover v-if="!databaseSession" v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" :active="active" :disabled="disabled" />
+        <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="locked || databaseSession?.waiting" @change="selectAttachments" />
+        <el-button text circle :disabled="locked || databaseSession?.waiting" aria-label="添加附件" title="添加附件" @click="attachmentInput?.click()"><icon-paperclip :size="16" /></el-button>
+        <mentionMenu ref="mentionMenuRef" :directory="directory" :projectId="databaseSession?.projectId" :active="active" :disabled="locked || !!databaseSession?.waiting || (!databaseSession && !directory)" :query="mentionQuery" :editor="senderElement" :currentCanvasId="databaseSession?.canvasId ?? createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
+        <skillMenu ref="skillMenuRef" :directory="directory" :catalog="databaseSession?.capabilities?.skills" :active="active" :disabled="skillDisabled" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
         <el-popover
           v-model:visible="contextMenuVisible"
           trigger="click"
@@ -132,15 +137,19 @@
             </el-button>
           </template>
           <div class="contextUsage">
-            <div class="contextHeader"><span>上下文用量</span><span class="contextHint">估算</span></div>
-            <template v-if="contextUsage?.tokens != null">
+            <div class="contextHeader">
+              <span>上下文用量</span>
+              <span v-if="databaseSession" class="contextHint">输入预算估算</span>
+              <span v-else class="contextHint">估算</span>
+            </div>
+            <template v-if="displayedContextUsage?.tokens != null">
               <div class="contextTokens">
-                <span>{{ contextUsage.tokens.toLocaleString() }} / {{ contextWindow.toLocaleString() }} tok</span>
+                <span>{{ displayedContextUsage.tokens.toLocaleString() }} / {{ contextWindow.toLocaleString() }}<template v-if="!databaseSession"> tok</template></span>
                 <span>{{ contextPercent.toFixed(1) }}%</span>
               </div>
               <el-progress :percentage="Math.min(100, contextPercent)" :showText="false" />
             </template>
-            <span v-else class="contextHint">{{ contextUsage ? "等待下一次回复更新用量" : "尚无用量数据" }}</span>
+            <span v-else class="contextHint">{{ displayedContextUsage ? "等待下一次回复更新用量" : "尚无用量数据" }}</span>
             <div v-if="stats" class="contextStats">
               <div class="contextHeader">对话累计用量</div>
               <div class="contextTokens"><span>输入</span><span>{{ inputTokens.toLocaleString() }} tok</span></div>
@@ -150,8 +159,8 @@
             </div>
           </div>
         </el-popover>
-        <el-button class="sendButton" type="primary" circle :disabled="!busy && locked" :aria-label="busy ? '停止生成' : editingId ? '重发消息' : '发送消息'" :title="busy ? '停止生成' : editingId ? '重发消息' : '发送消息'" @click="busy ? stopMessage() : submitMessage()">
-          <icon-player-stop-filled v-if="busy" :size="14" />
+        <el-button class="sendButton" type="primary" circle :disabled="databaseSession?.submitting || (!replying && locked)" :aria-label="sendLabel" :title="sendLabel" @click="replying ? stopMessage() : submitMessage()">
+          <icon-player-stop-filled v-if="replying" :size="14" />
           <icon-arrow-up v-else :size="16" />
         </el-button>
       </div>
@@ -180,14 +189,16 @@ import mentionThumbnail from "./mentionThumbnail.vue";
 import { mentionName, mentionParts, mentionPlainText, mentionThumbnailProps } from "./mentionText";
 import toolMessage from "./toolMessage.vue";
 import attachmentList from "./attachmentList.vue";
+import knowledgeCitation from "@/components/knowledge/knowledgeCitation.vue";
 import { createPastedTextFile, readTextAttachment } from "./textAttachments";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { writeClipboardText } from "@/lib/clipboard";
 import anonymousData from "@/lib/anonymousData";
 import { modelChoices } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { AgentAttachment, AgentConversation, AgentMessage } from "./types";
-import type { AgentEvent, AgentMention, AgentToolCall } from "@toonflow/server/agent/types";
+import { addDatabaseAttachments, databaseAttachmentAccept } from "./databaseInputs";
+import type { AgentAttachment, AgentConversation, AgentMessage, AgentMention, DatabaseConversationSession } from "./types";
+import type { AgentEvent, AgentToolCall } from "@toonflow/server/agent/types";
 import { createConversationStream, readAgentEvents } from "./replyStream";
 import type { CanvasContext } from "@toonflow/tool-canvas/runtime";
 import browserPanel from "@toonflow/tool-browser/panel";
@@ -200,7 +211,7 @@ import "tdesign-vue-next/es/style/index.css";
 import "@tdesign-vue-next/chat/es/style/index.css";
 import "x-sender/lib/XSender.css";
 
-const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean }>();
+const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; sessionFile?: string; disabled: boolean; databaseSession?: DatabaseConversationSession }>();
 const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; event: [event: AgentEvent] }>();
 const workspaceStore = useWorkspaceStore();
 const directory = workspaceStore.project?.directory;
@@ -208,9 +219,12 @@ const draftAttachments = ref<AgentAttachment[]>([]);
 const attachmentInput = ref<HTMLInputElement>();
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
-const attachmentAccept = `image/*,video/*,${readableFileAccept}`;
+const attachmentAccept = computed(() => props.databaseSession ? databaseAttachmentAccept(props.databaseSession.capabilities) : `image/*,video/*,${readableFileAccept}`);
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
 const messages = ref<AgentMessage[]>((props.initialSession?.messages ?? []).map(message => ({ ...message })));
+watch(() => props.databaseSession?.messages, value => {
+  if (value) messages.value = value;
+}, { immediate: true });
 const browserMessages = computed(() => {
   const groups = new Map<string, { id: string; tools: AgentToolCall[] }>();
   let turnId: string | undefined;
@@ -242,11 +256,22 @@ const stream = createConversationStream(messages);
 const remoteRunning = ref(props.initialSession?.running ?? false);
 const stats = ref(props.initialSession?.stats);
 const contextUsage = ref(props.initialSession?.contextUsage);
+const displayedContextUsage = computed(() => {
+  if (props.databaseSession) return props.databaseSession.contextUsage;
+  return contextUsage.value;
+});
 const busy = ref(false);
+const replying = computed(() => props.databaseSession?.running ?? busy.value);
+const sendLabel = computed(() => {
+  if (replying.value) return "停止生成";
+  if (props.databaseSession?.waiting) return "回答并继续";
+  if (editingId.value) return "重发消息";
+  return "发送消息";
+});
 const compacting = ref(false);
 const deletingId = ref<string>();
 const restoringAttachment = ref(false);
-const locked = computed(() => props.disabled || busy.value || deletingId.value !== undefined || restoringAttachment.value);
+const locked = computed(() => props.disabled || busy.value || !!props.databaseSession?.submitting || deletingId.value !== undefined || restoringAttachment.value);
 const editingId = ref<string>();
 const draftMentions = ref<AgentMention[]>([]);
 const draftMentionTargets = shallowRef<{ key: symbol; element: HTMLElement; mention: AgentMention }[]>([]);
@@ -318,9 +343,14 @@ watch([() => props.active, messageList], async ([active, element]) => {
   messageListInitialized = true;
 }, { immediate: true, flush: "post" });
 let sender: xSender | undefined;
-watch(locale, () => {
+const senderPlaceholder = computed(() => {
+  if (props.databaseSession?.waiting) return translate("输入你的回答…");
+  if (props.databaseSession) return translate("输入消息…");
+  return translate("输入消息，@ 提及节点输出或全局素材…");
+});
+watch([locale, senderPlaceholder], () => {
   if (!sender) return;
-  sender.updateConfig({ placeholder: translate("输入消息，@ 提及节点输出或全局素材…") });
+  sender.updateConfig({ placeholder: senderPlaceholder.value });
   sender.chatElement.richText.setAttribute("aria-label", translate("消息"));
   for (const line of sender.chatEditor.NODES) for (const tag of line.children) {
     if (tag.type === "Mention") tag.$el.setAttribute("aria-label", t`预览 ${tag.name}`);
@@ -330,6 +360,9 @@ let controller: AbortController | undefined;
 const senderElement = ref<HTMLElement>();
 const skillMenuRef = ref<InstanceType<typeof skillMenu>>();
 const skillQuery = ref<string>();
+const skillDisabled = computed(() => locked.value || (props.databaseSession
+  ? props.databaseSession.waiting || !props.databaseSession.capabilities?.skills
+  : !directory));
 const mentionMenuRef = ref<InstanceType<typeof mentionMenu>>();
 const mentionQuery = ref<string>();
 let mentionPosition: { node: ReturnType<xSender["getCurrentNode"]>; remove: number } | undefined;
@@ -337,14 +370,14 @@ let insertingMentions = false;
 const senderHeight = ref(44);
 const senderMaxHeight = ref(Math.max(44, window.innerHeight / 2));
 let senderResize: { pointerId: number; y: number; height: number } | undefined;
-const pendingMessage = props.initialSession?.parentFile ? undefined : workspaceStore.pendingAgentMessage;
+const pendingMessage = props.databaseSession || props.initialSession?.parentFile ? undefined : workspaceStore.pendingAgentMessage;
 const selectedModel = ref(pendingMessage?.model ?? (props.initialSession?.providerId && props.initialSession.modelId
   ? JSON.stringify([props.initialSession.providerId, props.initialSession.modelId]) : ""));
 const contextMenuVisible = ref(false);
 const reasoningEffort = ref(pendingMessage?.reasoningEffort ?? (props.initialSession?.thinkingLevel === "off" ? "" : props.initialSession?.thinkingLevel ?? ""));
 const selectedModelChoice = computed(() => modelChoices.value.find(item => item.value === selectedModel.value));
-const contextWindow = computed(() => contextUsage.value?.contextWindow ?? selectedModelChoice.value?.contextWindow ?? 262144);
-const contextPercent = computed(() => (contextUsage.value?.tokens ?? 0) / contextWindow.value * 100);
+const contextWindow = computed(() => displayedContextUsage.value?.contextWindow ?? selectedModelChoice.value?.contextWindow ?? 262144);
+const contextPercent = computed(() => (displayedContextUsage.value?.tokens ?? 0) / contextWindow.value * 100);
 const inputTokens = computed(() => stats.value ? stats.value.tokens.input + stats.value.tokens.cacheRead + stats.value.tokens.cacheWrite : 0);
 const welcomeSuggestions = [
   { label: "搭建创作画布", description: "把创意串成清晰的节点流程", icon: IconVector, prompt: "帮我搭建一个创作画布，先和我确认需要的节点与流程。" },
@@ -403,6 +436,7 @@ function captureMentionPosition() {
 }
 
 function updateMentionQuery() {
+  if (props.databaseSession?.waiting) return;
   if (!sender || insertingMentions || sender.chatEditor.isComposition || !sender.chatElement.richText.contains(sender.getSelection().anchorNode)) return;
   const current = sender.getCurrentNode();
   const before = current?.instance?.type === "Write" ? current.instance.text.slice(0, current.offset) : "";
@@ -456,7 +490,7 @@ function submitMessage() {
 
 async function selectSkill(name: string) {
   const instance = sender;
-  if (!instance || locked.value) return;
+  if (!instance || skillDisabled.value) return;
   const model = instance.getModel();
   const first = model[0]?.[0];
   if (first?.type === "Write") first.text = `/skill:${name} ${first.text.replace(skillQuery.value !== undefined ? /^\/\S*/ : /^\s*\/skill:\S+(?:\s+|$)/, "")}`;
@@ -565,6 +599,10 @@ function stopSenderResize(event: PointerEvent) {
 }
 
 function stopMessage() {
+  if (props.databaseSession) {
+    void props.databaseSession.stop();
+    return;
+  }
   controller?.abort();
 }
 
@@ -616,6 +654,22 @@ async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" 
 
 async function sendMessage(source?: AgentMessage) {
   const instance = sender;
+  if (props.databaseSession) {
+    const prompt = getDraftContent().trim();
+    if (locked.value || !instance || (!prompt && !draftAttachments.value.length)) return;
+    const mentions: AgentMention[] = [];
+    for (const token of prompt.matchAll(/\{\{mention:([^{}]+)\}\}/g)) {
+      const mention = draftMentions.value.find(item => item.id === token[1]);
+      if (mention) mentions.push(mention);
+    }
+    const accepted = await props.databaseSession.send({ prompt, attachments: draftAttachments.value, mentions });
+    if (accepted && sender === instance) {
+      draftAttachments.value = [];
+      draftMentions.value = [];
+      await instance.reset();
+    }
+    return;
+  }
   const editing = source && editingId.value === source.id;
   const prompt = (source && !editing ? source.content : getDraftContent()).trim();
   const attachments = reactive((source && !editing ? source.attachments ?? [] : draftAttachments.value).map(item => ({ ...item })));
@@ -763,6 +817,7 @@ async function restoreTextAttachment(index: number) {
 
 function pasteAttachments(event: ClipboardEvent) {
   const files = Array.from(event.clipboardData?.files ?? []);
+  if (props.databaseSession && !files.length) return;
   if (!files.length) {
     try {
       const file = createPastedTextFile(event.clipboardData?.getData("text/plain") ?? "");
@@ -802,6 +857,7 @@ function dragOverAttachments(event: DragEvent) {
   event.preventDefault();
   event.stopPropagation();
   draggingAttachments.value = !locked.value && props.active;
+  if (props.databaseSession?.waiting) draggingAttachments.value = false;
   if (draggingAttachments.value) attachmentDragDepth = Math.max(1, attachmentDragDepth);
   event.dataTransfer.dropEffect = draggingAttachments.value ? "copy" : "none";
 }
@@ -822,7 +878,8 @@ function dropAttachments(event: DragEvent) {
 }
 
 function addAttachments(files: File[]) {
-  if (locked.value) return;
+  if (locked.value || props.databaseSession?.waiting) return;
+  if (props.databaseSession) return addDatabaseAttachments(files, draftAttachments.value, props.databaseSession.capabilities);
   for (const file of files) {
     const readableMimeType = getReadableFileMimeType(file.name, file.type);
     const mimeType = readableMimeType ?? file.type.split(";")[0]!.trim().toLowerCase();
@@ -850,7 +907,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   if (!element) return;
   const instance = new xSender(element, {
     autoFocus: props.active,
-    placeholder: translate("输入消息，@ 提及节点输出或全局素材…"),
+    placeholder: senderPlaceholder.value,
     chatStyle: { minHeight: "44px", maxHeight: "50vh", fontSize: "14px", lineHeight: "24px" },
     keyboardSendFun: event => event.key === "Enter" && !event.shiftKey && !event.isComposing,
     keyboardWrapFun: event => event.key === "Enter" && event.shiftKey && !event.isComposing,
@@ -859,7 +916,8 @@ watch(senderElement, (element, _previous, onCleanup) => {
   if (!props.active || locked.value) instance.disable();
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_SEND, () => void submitMessage());
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_CHANGE, () => {
-    skillQuery.value = /^\/([^\s/]*)$/.exec(instance.getText())?.[1];
+    skillQuery.value = skillDisabled.value ? undefined : /^\/([^\s/]*)$/.exec(instance.getText())?.[1];
+    if (props.databaseSession) return;
     const targets: typeof draftMentionTargets.value = [];
     for (const line of instance.chatEditor.NODES) for (const tag of line.children) {
       if (tag.type !== "Mention") continue;
@@ -915,7 +973,18 @@ watch(senderElement, (element, _previous, onCleanup) => {
   });
 });
 
-watch(() => !props.initialSession?.parentFile && !!workspaceStore.pendingAgentMessage && props.active && !locked.value && !!senderElement.value && !!createCanvasContext?.(), async ready => {
+watch(() => props.databaseSession?.ready && workspaceStore.pendingDatabaseAgentMessage?.projectId === props.databaseSession.projectId
+  && props.active && !locked.value && !!senderElement.value, async ready => {
+  const message = workspaceStore.pendingDatabaseAgentMessage;
+  const instance = sender;
+  if (!ready || !message || !instance) return;
+  workspaceStore.pendingDatabaseAgentMessage = null;
+  draftAttachments.value = [...message.attachments];
+  await fillPrompt(message.prompt);
+  if (sender === instance && props.active) void sendMessage();
+}, { flush: "post", immediate: true });
+
+watch(() => !props.databaseSession && !props.initialSession?.parentFile && !!workspaceStore.pendingAgentMessage && props.active && !locked.value && !!senderElement.value && !!createCanvasContext?.(), async ready => {
   const message = workspaceStore.pendingAgentMessage;
   const instance = sender;
   if (!ready || !message || !instance || message.directory !== directory) return;

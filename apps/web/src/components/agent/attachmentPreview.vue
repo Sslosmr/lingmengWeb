@@ -47,8 +47,10 @@ import { IconFileText, IconPhoto, IconVideo, IconX } from "@tabler/icons-vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { AgentAttachment } from "./types";
 import { readTextAttachment } from "./textAttachments";
+import { useDatabaseInputProject } from "./databaseInputs";
 
 const props = defineProps<{ attachment: AgentAttachment; directory?: string; removable?: boolean; restorable?: boolean; disabled?: boolean }>();
+const databaseProject = useDatabaseInputProject();
 const emit = defineEmits<{ remove: []; restore: [] }>();
 const isText = computed(() => props.attachment.mimeType === "text/plain");
 const isMedia = computed(() => /^(image|video)\//.test(props.attachment.mimeType));
@@ -60,7 +62,7 @@ const imageRef = ref<ImageInstance>();
 const videoPreviewVisible = ref(false);
 const thumbnailUrl = ref("");
 
-watch(() => [props.directory, props.attachment.file, props.attachment.path, props.attachment.mimeType] as const, async ([directory, file, path, mimeType], _previous, onCleanup) => {
+watch(() => [props.directory, props.attachment.file, props.attachment.path, props.attachment.mimeType, props.attachment.database?.assetId] as const, async ([directory, file, path, mimeType, assetId], _previous, onCleanup) => {
   videoPreviewVisible.value = false;
   thumbnailUrl.value = "";
   if (!/^(image|video)\//.test(mimeType)) return;
@@ -72,6 +74,13 @@ watch(() => [props.directory, props.attachment.file, props.attachment.path, prop
       const url = URL.createObjectURL(file);
       release = () => URL.revokeObjectURL(url);
       thumbnailUrl.value = url;
+    } else if (assetId) {
+      const session = databaseProject?.sessions.values().next().value;
+      if (!session) throw new Error("数据库项目已关闭");
+      const preview = session.persistence.acquireAssetUrl(assetId);
+      release = preview.release;
+      const url = await preview.url;
+      if (!cancelled) thumbnailUrl.value = url;
     } else if (directory) {
       const preview = useWorkspaceFiles(directory).acquireUrl(path, mimeType);
       release = preview.release;

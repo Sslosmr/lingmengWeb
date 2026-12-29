@@ -8,11 +8,11 @@
     </button>
   </nodeSkeleton>
   <sceneEditor v-if="editing" v-model:anchors="anchors" v-model:prompt="prompt" v-model:model="model" v-model:lighting="lighting" v-model:sceneSettings="sceneSettings"
-    :scene="scene" :result="selectedPlan" :models="models" :modelsLoading="modelsLoading" :addingMannequin="addingMannequin"
-    :plans="plans" :selectedPlanId="data.selectedPlanId ?? ''" :tasks="tasks"
+    :scene="scene" :serverModel="!!persistence" :result="selectedPlan" :models="models" :modelsLoading="modelsLoading" :addingMannequin="addingMannequin"
+    :plans="plans" :selectedPlanId="selectedPlanId" :tasks="tasks"
     :exportingVideo="exportingVideo" :exportingImage="exportingImage" :exportProgress="exportProgress"
     @exportVideo="exportVideo" @exportImage="exportImage" @addMannequin="addMannequin"
-    @selectPlan="data.selectedPlanId = $event" @loadModels="loadModels" @generate="generate" @editInstruction="setPrompt" @close="editing = false">
+    @selectPlan="selectPlan" @loadModels="loadModels" @generate="generate" @editInstruction="setPrompt" @close="editing = false">
     <template #input>
       <referenceItem v-if="refList.length" v-model="refList" @preview="setReferencePreview" @remove="removeReference" />
       <promptInput v-model="promptModel" v-model:text="prompt" :references="referenceMentions" />
@@ -21,12 +21,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useVueFlow } from "@vue-flow/core";
 import { IconCube3dSphere } from "@tabler/icons-vue";
 import { ElLoading, ElMessage } from "element-plus";
 import { nodeSkeleton, useNode, useNodeFiles, z, type NodeHandle, type NodeData, type NodeAiModel } from "@toonflow/nodes-scaffold/runtime";
 import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
+import { useMediaDerivation } from "@toonflow/node-shared/useMediaDerivation";
 import promptInput from "@toonflow/node-shared/promptInput";
 import referenceItem from "@toonflow/node-shared/referenceItem";
 import sceneEditor from "./sceneEditor.vue";
@@ -36,6 +37,7 @@ import { directorPrompt } from "./agentPrompt";
 import { anchorSchema, prepareMotion, sampleMotion, type CameraAnchor } from "./motion";
 import { directorPlanSchema, prepareSceneAnimation, type DirectorPlan, type DirectorGeneration } from "./sceneAnimation";
 import { renderImage, renderVideo } from "./renderMedia";
+import { generateDirectorPlan } from "./databaseDirector";
 
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
 const modelDocumentSchema = z.strictObject({
@@ -44,21 +46,34 @@ const modelDocumentSchema = z.strictObject({
   plans: z.array(directorPlanSchema.safeExtend({ id: z.string().min(1), instruction: z.string().optional() })),
 });
 type ModelDocument = z.infer<typeof modelDocumentSchema>;
+type DirectorConfig = {
+  mannequinIds: string[];
+  anchors: CameraAnchor[];
+  lighting: LightingSettings | null;
+  sceneSettings: SceneSettings | null;
+  document?: ModelDocument | null;
+  selectedPlanId?: string | null;
+};
 defineOptions({
   inheritAttrs: false,
   icon: IconCube3dSphere,
   handles: [{ id: "in", type: "target", dataType: ["STRING", "IMAGE", "VIDEO"], label: "文本、图片、视频输入" }] satisfies NodeHandle[],
 });
-const { node, nodeProps, previewReady, ai, files, nodeEvent } = useNode({ label: "3D导演台" });
+const { node, nodeProps, previewReady, ai, files, nodeEvent, persistence } = useNode({ label: "3D导演台" });
 const vLoading = ElLoading.directive;
 const { addNodes, findNode, getNodes, nodeTypes, removeNodes } = useVueFlow();
 const mediaFiles = useNodeFiles();
+const mediaDerivation = useMediaDerivation();
 const exportingVideo = ref(false);
 const exportingImage = ref("");
 const exportProgress = ref(0);
-const exportController = new AbortController();
-nodeEvent.on("delete", () => { if (exportingVideo.value || exportingImage.value) throw new Error("正在导出，请完成后再删除导演节点"); });
+const lifetime = new AbortController();
+nodeEvent.on("delete", () => {
+  if (exportingVideo.value || exportingImage.value || (persistence && generating.value)) throw new Error("正在生成或导出，请完成后再删除导演节点");
+});
 const data = computed(() => node.data as typeof node.data & {
+  databaseConfig?: DirectorConfig;
+  databaseConfigRevision?: number;
   modelPath?: string;
   modelSnapshot?: ModelDocument;
   lighting?: LightingSettings;
@@ -69,31 +84,92 @@ const data = computed(() => node.data as typeof node.data & {
   anchors?: CameraAnchor[];
   selectedPlanId?: string;
 });
+const directorConfig = shallowRef(data.value.databaseConfig);
+watch(() => data.value.databaseConfig, value => { directorConfig.value = value; }, { flush: "sync" });
 const { refList, referenceMentions, setReferencePreview, removeReference } = useNodeReferences();
 const promptModel = computed({ get: () => data.value.promptModel ?? [], set: (value: PromptModel) => { data.value.promptModel = value; } });
-const anchors = computed({ get: () => data.value.anchors ?? [], set: (value: CameraAnchor[]) => { data.value.anchors = value; } });
+const anchors = computed({
+  get: () => (persistence ? directorConfig.value?.anchors : data.value.anchors) ?? [],
+  set(value: CameraAnchor[]) {
+    if (persistence) updateDirectorConfig({ anchors: value });
+    else data.value.anchors = value;
+  },
+});
 const prompt = computed({ get: () => data.value.prompt ?? "", set: (value: string) => { data.value.prompt = value; } });
 const model = computed({ get: () => data.value.model ?? "", set: (value: string) => { data.value.model = value; } });
-// ACT: 场景和动画只在节点内部持有，画布数据仅保存文件引用，避免拖动时遍历大量关键帧。
+// 文件模式保存场景文档路径。数据库模式沿用节点配置版本，完整文档设有 1 MiB 上限。
 const modelDocument = shallowRef<ModelDocument>({ version: 1, scene: createEmptyScene(), plans: [] });
-const plans = computed(() => modelDocument.value.plans);
-const selectedPlan = computed(() => plans.value.find(plan => plan.id === data.value.selectedPlanId));
-const scene = computed(() => modelDocument.value.scene);
-const lighting = computed({ get: () => ({ ...getSceneLighting(scene.value), ...data.value.lighting }), set: (value: LightingSettings) => { data.value.lighting = value; } });
-const sceneSettings = computed({ get: () => ({ gridVisible: true, skyVisible: true, ...data.value.sceneSettings }), set: (value: SceneSettings) => { data.value.sceneSettings = value; } });
+// 场景文档相同的配置回执只更新灯光、锚点等状态，避免重建正在操作的 3D 视口。
+const databaseDocument = computed(() => JSON.stringify(directorConfig.value?.document ?? null));
+const parsedDocument = computed(() => databaseDocument.value === "null" ? undefined : modelDocumentSchema.safeParse(JSON.parse(databaseDocument.value)));
+const activeDocument = computed(() => persistence ? parsedDocument.value?.data : modelDocument.value);
+const plans = computed(() => activeDocument.value?.plans ?? []);
+const selectedPlanId = computed(() => (persistence ? directorConfig.value?.selectedPlanId : data.value.selectedPlanId) ?? "");
+const selectedPlan = computed(() => plans.value.find(plan => plan.id === selectedPlanId.value));
+const mannequinIds = computed(() => directorConfig.value?.mannequinIds.join(",") ?? "");
+const scene = computed(() => {
+  if (activeDocument.value) return activeDocument.value.scene;
+  const value = createEmptyScene();
+  if (!mannequinIds.value) return value;
+  value.objectList = mannequinIds.value.split(",").map((id, index) => {
+    const object = createMannequinObject(id);
+    object.position.x = index;
+    return object;
+  });
+  return frameMannequin(value);
+});
+const lighting = computed({
+  get: () => ({ ...getSceneLighting(scene.value), ...(persistence ? directorConfig.value?.lighting : data.value.lighting) }),
+  set(value: LightingSettings) {
+    if (persistence) updateDirectorConfig({ lighting: value });
+    else data.value.lighting = value;
+  },
+});
+const sceneSettings = computed({
+  get: () => ({ gridVisible: true, skyVisible: true, ...(persistence ? directorConfig.value?.sceneSettings : data.value.sceneSettings) }),
+  set(value: SceneSettings) {
+    if (persistence) updateDirectorConfig({ sceneSettings: value });
+    else data.value.sceneSettings = value;
+  },
+});
 const editing = ref(false);
 const tasks = ref<DirectorGeneration[]>([]);
+const generating = computed(() => tasks.value.some(task => !task.error));
 const modelsLoading = ref(false);
 const models = ref<NodeAiModel[]>([]);
 const selectedModel = computed(() => models.value.find(item => JSON.stringify([item.providerId, item.modelId]) === model.value));
 const preview = ref("");
 let previewVersion = 0;
-const modelLoading = ref(true);
+const modelLoading = ref(!persistence);
 const modelError = ref("");
 const addingMannequin = ref(false);
 let modelSaving = Promise.resolve();
 let disposed = false;
-onBeforeUnmount(() => { disposed = true; exportController.abort(new Error("导演节点已关闭，导出已停止")); });
+onBeforeUnmount(() => { disposed = true; lifetime.abort(new Error("导演节点已关闭")); });
+
+async function saveDirectorConfig(patch: Partial<DirectorConfig>) {
+  if (!persistence || !directorConfig.value) throw new Error("导演台配置不可用");
+  const next = { ...directorConfig.value, ...patch };
+  directorConfig.value = next;
+  await persistence.saveConfig(node.id, next);
+}
+
+function updateDirectorConfig(patch: Partial<DirectorConfig>) {
+  void saveDirectorConfig(patch).catch(error => { if (!disposed) ElMessage.error(error.message); });
+}
+
+function selectPlan(id: string) {
+  if (persistence) updateDirectorConfig({ selectedPlanId: id });
+  else data.value.selectedPlanId = id;
+}
+
+function frameMannequin(value: SceneDocument): SceneDocument {
+  return { ...value, sceneConfig: {
+    ...value.sceneConfig,
+    camera: { ...value.sceneConfig.camera, position: { x: 3, y: 2.2, z: 4 } },
+    controls: { target: { x: 0, y: 0.9, z: 0 } },
+  } };
+}
 
 function getModelPath() {
   if (!node.id || /[\\/]/.test(node.id) || node.id === "." || node.id === "..") throw new Error("节点 ID 不能作为文件夹名称");
@@ -138,33 +214,35 @@ async function loadModel() {
   }
 }
 
-let modelReady = loadModel();
+let modelReady = persistence ? Promise.resolve() : loadModel();
 async function openEditor() {
+  if (persistence && parsedDocument.value?.success === false) {
+    ElMessage.error("数据库场景或动画方案格式无效");
+    return;
+  }
   if (modelError.value) modelReady = loadModel();
   await modelReady;
   if (!disposed && !modelError.value) editing.value = true;
 }
 
 async function addMannequin() {
-  if (modelLoading.value || modelError.value || addingMannequin.value || exportingVideo.value || exportingImage.value || tasks.value.some(task => !task.error)) return;
+  if (modelLoading.value || modelError.value || addingMannequin.value || exportingVideo.value || exportingImage.value || generating.value) return;
+  if (scene.value.objectList.length >= 200) { ElMessage.warning("最多添加 200 个场景物体"); return; }
+  if (persistence && !activeDocument.value) {
+    updateDirectorConfig({ mannequinIds: [...(directorConfig.value?.mannequinIds ?? []), crypto.randomUUID()] });
+    return;
+  }
   addingMannequin.value = true;
   try {
+    if (persistence) {
+      const document = activeDocument.value!;
+      await saveDirectorConfig({ document: { ...document, scene: appendMannequin(document.scene) } });
+      return;
+    }
     const workspaceFiles = files.getWorkspaceFiles();
     const saving = modelSaving.then(async () => {
       if (disposed) return;
-      const current = scene.value;
-      const object = createMannequinObject(crypto.randomUUID());
-      const mannequins = current.objectList.filter(item => item.objType === "mannequin");
-      object.position.x = mannequins.length ? Math.max(...mannequins.map(item => item.position.x)) + 1 : 0;
-      const nextScene: SceneDocument = { ...current, objectList: [...current.objectList, object] };
-      if (!current.objectList.length) {
-        nextScene.sceneConfig = {
-          ...current.sceneConfig,
-          camera: { ...current.sceneConfig.camera, position: { x: 3, y: 2.2, z: 4 } },
-          controls: { target: { x: 0, y: 0.9, z: 0 } },
-        };
-      }
-      const value: ModelDocument = { ...modelDocument.value, scene: sceneSchema.parse(nextScene) };
+      const value: ModelDocument = { ...modelDocument.value, scene: appendMannequin(scene.value) };
       const path = await writeModel(workspaceFiles, value);
       if (disposed) return;
       modelDocument.value = value;
@@ -177,6 +255,14 @@ async function addMannequin() {
   } finally {
     addingMannequin.value = false;
   }
+}
+
+function appendMannequin(current: SceneDocument) {
+  const object = createMannequinObject(crypto.randomUUID());
+  const mannequins = current.objectList.filter(item => item.objType === "mannequin");
+  object.position.x = mannequins.length ? Math.max(...mannequins.map(item => item.position.x)) + 1 : 0;
+  const next = { ...current, objectList: [...current.objectList, object] };
+  return sceneSchema.parse(current.objectList.length ? next : frameMannequin(next));
 }
 
 nodeEvent.on("copy", async () => {
@@ -192,7 +278,7 @@ nodeEvent.on("save", async (reason) => {
     pending = modelSaving;
     await pending;
   } while (pending !== modelSaving);
-  if (reason === "reload" && (exportingVideo.value || exportingImage.value || tasks.value.some(task => !task.error))) {
+  if (reason === "reload" && (exportingVideo.value || exportingImage.value || generating.value)) {
     throw new Error("导演台正在生成或导出，请完成后再刷新节点");
   }
 });
@@ -234,12 +320,12 @@ async function exportToCanvas(kind: "image" | "video", key: string, aspect: numb
         if (!discarded) exportNode!.data.exportProgress = progress;
       }, { flush: "sync" });
     }
-    const file = await render(exportController.signal);
-    exportController.signal.throwIfAborted();
+    const file = await render(lifetime.signal);
+    lifetime.signal.throwIfAborted();
     if (discarded) return;
     uploadStarted = true;
     const path = await mediaFiles.uploadFile(id, file);
-    exportController.signal.throwIfAborted();
+    lifetime.signal.throwIfAborted();
     if (discarded) return;
     if (findNode(node.id) !== node || !nodeTypes?.value?.[type]) throw new Error("画布节点已变化，请重新导出");
     exportNode ??= addExportNode(file.name.replace(/\.[^.]+$/, ""));
@@ -271,19 +357,54 @@ async function exportToCanvas(kind: "image" | "video", key: string, aspect: numb
 function exportVideo(aspect: number) {
   const plan = selectedPlan.value;
   if (!plan) return;
+  if (persistence) {
+    return exportDatabaseMedia("video", plan.id, plan.name, aspect, signal => {
+      const current = selectedPlan.value;
+      if (current?.id !== plan.id) throw new Error("方案已变化，请重新选择导出");
+      return renderVideo(scene.value, current, aspect, signal, value => { exportProgress.value = value; }, lighting.value, sceneSettings.value);
+    });
+  }
   return exportToCanvas("video", "video", aspect, signal => renderVideo(scene.value, plan, aspect, signal, value => { exportProgress.value = value; }, lighting.value, sceneSettings.value));
 }
 
 function exportImage(anchor: CameraAnchor, aspect: number, time: number) {
   const name = `关键帧${anchors.value.findIndex(item => item.id === anchor.id) + 1}`;
+  if (persistence) {
+    return exportDatabaseMedia("image", anchor.id, name, aspect, signal => {
+      const current = anchors.value.find(item => item.id === anchor.id);
+      if (!current) throw new Error("关键帧已变化，请重新选择导出");
+      return renderImage(scene.value, current, aspect, current.time ?? time, signal, selectedPlan.value, lighting.value, sceneSettings.value);
+    });
+  }
   return exportToCanvas("image", anchor.id, aspect, async signal => {
     const file = await renderImage(scene.value, anchor, aspect, time, signal, selectedPlan.value, lighting.value, sceneSettings.value);
     return new File([file], `${name}.png`, { type: file.type });
   });
 }
 
+async function exportDatabaseMedia(kind: "image" | "video", key: string, label: string, aspect: number, render: (signal: AbortSignal) => Promise<File>) {
+  if (!persistence || exportingImage.value || exportingVideo.value || generating.value) return;
+  const signal = lifetime.signal;
+  if (kind === "video") { exportingVideo.value = true; exportProgress.value = 0; }
+  else exportingImage.value = key;
+  try {
+    await persistence.flush();
+    await nextTick();
+    const configRevision = data.value.databaseConfigRevision;
+    if (!configRevision) throw new Error("无法读取场景版本");
+    const file = await render(signal);
+    await mediaDerivation.save({ nodeId: node.id, configRevision }, [{ label, width: aspect, height: 1 }], async () => file, { signal, mediaType: kind });
+    if (!disposed) ElMessage.success(`${kind === "video" ? "视频" : "图片"}已导出到画布`);
+  } catch (error) {
+    if (!disposed) ElMessage.error(error instanceof Error ? error.message : "导出失败，请重试");
+  } finally {
+    if (kind === "video") exportingVideo.value = false;
+    else exportingImage.value = "";
+  }
+}
+
 async function loadModels() {
-  if (modelsLoading.value) return;
+  if (persistence || modelsLoading.value) return;
   modelsLoading.value = true;
   try {
     const available = await ai.getModels();
@@ -339,20 +460,20 @@ async function generate() {
   if (modelLoading.value || modelError.value || addingMannequin.value) return;
   const choice = selectedModel.value;
   const requirement = prompt.value.trim();
-  if (!choice || !requirement) return;
+  if (!requirement || (!persistence && !choice)) return;
   // 首次创建基础模型期间只接收一个请求，后续动画可并行生成。
-  if (!scene.value.objectList.length && tasks.value.some(task => !task.error)) return;
-  const baseScene = scene.value;
-  const basePlanId = data.value.selectedPlanId ?? "";
+  if (persistence && (exportingVideo.value || exportingImage.value)) return;
+  if ((persistence || !scene.value.objectList.length) && generating.value) return;
   const task = { id: crypto.randomUUID(), instruction: requirement };
   tasks.value = [...tasks.value, task];
   setPrompt("");
   try {
-    const workspaceFiles = files.getWorkspaceFiles();
-    if (refList.value.some(item => item.value === undefined)) throw new Error("引用节点暂无内容，请先补充引用内容");
-    const mediaReferences = refList.value
-      .filter(item => item.value !== undefined && (item.dataType === "STRING" || item.dataType === "IMAGE" || item.dataType === "VIDEO"))
-      .map(item => item.dataType === "STRING" ? { dataType: item.dataType, value: item.value } : { dataType: item.dataType, value: { ...item.value } });
+    if (persistence) { await persistence.flush(); await nextTick(); }
+    lifetime.signal.throwIfAborted();
+    const baseScene = scene.value;
+    const basePlanId = selectedPlanId.value;
+    const baseRevision = data.value.databaseConfigRevision;
+    const workspaceFiles = persistence ? undefined : files.getWorkspaceFiles();
     const references = anchors.value.map((value, index) => {
       const { camera, controls } = anchorSchema.parse(value);
       return { order: index + 1, camera, controls };
@@ -363,37 +484,49 @@ async function generate() {
       basePlan ? directorPlanSchema.parse({ name: basePlan.name, duration: basePlan.duration, tracks: basePlan.tracks, cameraFrames: basePlan.cameraFrames }) : undefined,
       JSON.parse(JSON.stringify(plans.value)),
     );
-    const directory = mediaReferences.some(item => item.dataType !== "STRING") ? (await workspaceFiles.list()).directory : undefined;
-    if (disposed) return;
-    await ai.generate({
-      references: mediaReferences,
-      providerId: choice.providerId,
-      modelId: choice.modelId,
-      systemPrompt: directorPrompt,
-      prompt: JSON.stringify({ instruction: requirement, references, selectedPlanId: basePlanId, document: draft.summary() }),
-      directory,
-      tools: draft.tools,
-    });
+    const input = JSON.stringify({ instruction: requirement, references, selectedPlanId: basePlanId, document: draft.summary() });
+    if (persistence) {
+      if (!baseRevision) throw new Error("无法读取场景版本");
+      await generateDirectorPlan(persistence, node.id, baseRevision, input, refList.value, draft.tools, lifetime.signal);
+    } else {
+      if (refList.value.some(item => item.value === undefined)) throw new Error("引用节点暂无内容，请先补充引用内容");
+      const mediaReferences = refList.value
+        .filter(item => item.value !== undefined && (item.dataType === "STRING" || item.dataType === "IMAGE" || item.dataType === "VIDEO"))
+        .map(item => item.dataType === "STRING" ? { dataType: item.dataType, value: item.value } : { dataType: item.dataType, value: { ...item.value } });
+      const directory = mediaReferences.some(item => item.dataType !== "STRING") ? (await workspaceFiles!.list()).directory : undefined;
+      if (disposed) return;
+      await ai.generate({
+        references: mediaReferences, providerId: choice!.providerId, modelId: choice!.modelId,
+        systemPrompt: directorPrompt, prompt: input, directory, tools: draft.tools,
+      });
+    }
     if (disposed) return;
     if (!draft.edited) throw new Error("Agent 未修改方案，原方案未修改，请重试。");
     const result = draft.read();
     const nextScene = draft.sceneChanged ? result.scene : baseScene;
     const plan = { ...result.plan, id: task.id, instruction: requirement };
     // 工具仅编辑草稿；完成后验证实际渲染，成功落盘才替换当前方案。
-    const previewLighting = { ...getSceneLighting(nextScene), ...data.value.lighting };
+    const previewLighting = { ...getSceneLighting(nextScene), ...(persistence ? directorConfig.value?.lighting : data.value.lighting) };
     const previewSettings = sceneSettings.value;
     const image = await renderPreview(nextScene, plan, previewLighting, previewSettings);
     if (disposed) return;
-    // 动画请求可以并行生成，同一模型文件顺序保存，写入成功后才替换当前场景。
     const saving = modelSaving.then(async () => {
       if (disposed) return;
-      if (scene.value !== baseScene) throw new Error("基础模型已被另一条指令更新，请基于当前模型重试。");
+      if (persistence) { await persistence.flush(); await nextTick(); }
+      if (disposed) return;
+      if (persistence ? data.value.databaseConfigRevision !== baseRevision : scene.value !== baseScene) {
+        throw new Error("3D 场景已更新，请基于当前场景重新生成");
+      }
       const objects = new Map(nextScene.objectList.map(object => [object.threeJsonId, object]));
       const previousPlans = draft.sceneChanged
         ? plans.value.map(item => ({ ...item, tracks: item.tracks.filter(track => objects.has(track.objectId) && (!track.joint || objects.get(track.objectId)?.objType === "mannequin")) }))
         : plans.value;
       const value: ModelDocument = { version: 1, scene: nextScene, plans: [...previousPlans, plan] };
-      const path = await writeModel(workspaceFiles, value);
+      if (persistence) {
+        await saveDirectorConfig({ document: value, selectedPlanId: plan.id });
+        return;
+      }
+      const path = await writeModel(workspaceFiles!, value);
       if (disposed) return;
       planPreviews.set(plan, { scene: nextScene, lighting: previewLighting, settings: previewSettings, image });
       modelDocument.value = value;

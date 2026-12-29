@@ -1,9 +1,10 @@
 import { nextTick } from "vue";
-import type { useVueFlow } from "@vue-flow/core";
+import type { useVueFlow, XYPosition } from "@vue-flow/core";
 import { graphlib, layout } from "@dagrejs/dagre";
 import { getSelectionTree } from "./selectionNodes";
 
-export async function arrangeCanvas(flow: ReturnType<typeof useVueFlow>, signal?: AbortSignal) {
+export async function arrangeCanvas(flow: ReturnType<typeof useVueFlow>, signal?: AbortSignal,
+  savePositions?: (positions: { id: string; position: XYPosition }[]) => Promise<void>) {
   signal?.throwIfAborted();
   await nextTick();
   signal?.throwIfAborted();
@@ -81,7 +82,8 @@ export async function arrangeCanvas(flow: ReturnType<typeof useVueFlow>, signal?
     rowHeight = Math.max(rowHeight, group.height);
     return result;
   });
-  positions.forEach(({ id, position }) => flow.updateNode(id, { position }));
+  if (savePositions) await savePositions(positions);
+  else positions.forEach(({ id, position }) => flow.updateNode(id, { position }));
   await nextTick();
   signal?.throwIfAborted();
   await flow.fitView({ duration: 0 });

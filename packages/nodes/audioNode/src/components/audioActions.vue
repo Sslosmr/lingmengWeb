@@ -2,7 +2,7 @@
   <teleport v-if="mode === 'speed' && target" :to="target">
     <el-card class="speedPanel" shadow="never" :bodyStyle="{ padding: '8px' }">
       <div class="speedControls nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop>
-        <el-button class="exitButton" :icon="IconX" text :disabled="cancelling" :title="processing ? '取消处理' : '关闭变速'" :aria-label="processing ? '取消变速处理' : '关闭变速'" @click="close">变速</el-button>
+        <el-button class="exitButton" :icon="IconX" text :disabled="cancelling || (!!persistence && processing)" :title="processing && !persistence ? '取消处理' : '关闭变速'" :aria-label="processing && !persistence ? '取消变速处理' : '关闭变速'" @click="close">变速</el-button>
         <span class="speedLimit">0.1×</span>
         <el-slider v-model="speed" class="speedSlider" :min="0.1" :max="4" :step="0.1" :disabled="processing" :formatTooltip="value => `${value.toFixed(2)}×`" aria-label="音频变速滑块" />
         <span class="speedLimit">4×</span>
@@ -15,15 +15,15 @@
   <el-dialog class="clipDialog" :modelValue="mode === 'clip'" width="900px" alignCenter appendToBody destroyOnClose :showClose="false" :closeOnClickModal="!processing" :closeOnPressEscape="!processing" :style="{ maxWidth: 'calc(100vw - 24px)', maxHeight: '84vh', display: 'flex', flexDirection: 'column' }" @update:modelValue="value => !value && close()">
     <template #header>
       <div class="clipHeader">
-        <el-button :icon="IconX" text :disabled="cancelling" :aria-label="processing ? '取消截取处理' : '关闭音频截取'" :title="processing ? '取消处理' : '关闭'" @click="close" />
+        <el-button :icon="IconX" text :disabled="cancelling || (!!persistence && processing)" :aria-label="processing && !persistence ? '取消截取处理' : '关闭音频截取'" :title="processing && !persistence ? '取消处理' : '关闭'" @click="close" />
         <span>截取与拼接</span>
       </div>
     </template>
-    <audioClipEditor v-if="mode === 'clip'" ref="clipEditor" v-model="segments" :src="src" :disabled="processing" />
+    <audioClipEditor v-if="mode === 'clip'" ref="clipEditor" v-model="segments" :src="src" :disabled="processing" :boundedWaveform="!!persistence" />
     <template #footer>
       <div class="clipFooter">
         <span v-if="processing" class="processingStatus" role="status">{{ cancelling ? '正在取消并清理…' : '正在导出音频…' }}</span>
-        <el-button :disabled="cancelling" @click="close">{{ processing ? '取消处理' : '取消' }}</el-button>
+        <el-button v-if="!persistence || !processing" :disabled="cancelling" @click="close">{{ processing ? '取消处理' : '取消' }}</el-button>
         <el-button type="primary" :loading="processing" :disabled="disabled || !clipEditor?.valid" @click="run">导出音频</el-button>
       </div>
     </template>
@@ -35,7 +35,8 @@ import { computed, inject, onBeforeUnmount, ref, watch } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElCard, ElDialog, ElInputNumber, ElMessage, ElSlider } from "element-plus";
 import { IconArrowUp, IconX } from "@tabler/icons-vue";
-import { useNodeFfmpeg, useNodeFiles, type NodeMediaValue, type WorkspaceFiles } from "@toonflow/nodes-scaffold/runtime";
+import { useNodeFfmpeg, useNodeFiles, useNodePersistence, type NodeMediaValue, type WorkspaceFiles } from "@toonflow/nodes-scaffold/runtime";
+import { placeMediaNodes } from "@toonflow/node-shared/mediaNodeLayout";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { processAudio, type AudioSegment, type AudioProcessingOptions } from "../audioProcessing";
 import audioClipEditor from "./audioClipEditor.vue";
@@ -45,6 +46,7 @@ const emit = defineEmits<{ pause: [] }>();
 const { node } = useNode();
 const { addNodes, findNode, getNodes, nodeTypes } = useVueFlow();
 const files = useNodeFiles();
+const persistence = useNodePersistence();
 const loadFfmpeg = useNodeFfmpeg();
 const getCanvas = inject<(() => { id: string } | undefined) | undefined>("canvas", undefined);
 const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("batchCanvasHistory", action => action());
@@ -59,7 +61,7 @@ let controller: AbortController | undefined;
 let job: Promise<void> | undefined;
 
 function cancel() {
-  if (!controller) return;
+  if (!controller || persistence) return;
   cancelling.value = true;
   controller.abort();
 }
@@ -76,7 +78,7 @@ function reset() {
   mode.value = undefined;
 }
 
-watch(() => props.file?.url, reset, { flush: "sync" });
+watch([() => props.file?.url, () => props.file?.assetId], reset, { flush: "sync" });
 watch(() => props.disabled, disabled => { if (disabled) reset(); }, { flush: "sync" });
 watch(() => getCanvas?.()?.id, reset, { flush: "sync" });
 onBeforeUnmount(cancel);
@@ -97,18 +99,19 @@ defineExpose({ open, mode, processing, cancelAndWait });
 
 function run() {
   if (processing.value || props.disabled || !props.file || !mode.value || (mode.value === "speed" ? !validSpeed.value : !clipEditor.value?.valid)) return;
+  if (persistence && mode.value === "clip" && segments.value.length > 32) return void ElMessage.error("一次最多可导出 32 个音频片段");
   job = process();
 }
 
 async function process() {
   if (!nodeTypes?.value?.["remote-audioNode"]) return void ElMessage.error("请先启用音频节点插件");
-  const source = props.file!.url;
+  const source = props.file!;
   const id = crypto.randomUUID();
   const outputPath = `assets/${id}/audio.m4a`;
   const options: AudioProcessingOptions = mode.value === "speed"
     ? { action: "speed", outputPath, speed: speed.value }
     : { action: "clip", outputPath, segments: segments.value.map(segment => ({ ...segment })) };
-  const label = options.action === "speed" ? `${options.speed.toFixed(2)}×` : "拼接";
+  const label = `${node.data.label || "音频"} · ${options.action === "speed" ? `${options.speed.toFixed(2)}×` : "拼接"}`;
   const current = controller = new AbortController();
   processing.value = true;
   cancelling.value = false;
@@ -118,6 +121,17 @@ async function process() {
   let created = false;
   let committed = false;
   try {
+    if (persistence) {
+      if (!persistence.processMedia || !source.assetId) throw new Error("当前画布没有可处理的音频素材");
+      const rectangle = (item: typeof node) => ({ ...item.computedPosition, width: item.dimensions.width || 360, height: item.dimensions.height || 300 });
+      const [position] = placeMediaNodes(rectangle(node), getNodes.value.map(rectangle), [{ width: 342, height: 240 }]);
+      const { outputPath: _outputPath, ...edit } = options;
+      await persistence.processMedia({ source: { nodeId: node.id, outputKey: "audio", assetId: source.assetId }, edit,
+        targets: [{ nodeId: id, label: Array.from(label).slice(0, 200).join(""), position: position! }] });
+      mode.value = undefined;
+      ElMessage.success("已在右侧生成新的音频节点");
+      return;
+    }
     workspace = files.getWorkspaceFiles();
     const ffmpeg = await loadFfmpeg(current.signal);
     current.signal.throwIfAborted();
@@ -125,7 +139,7 @@ async function process() {
     current.signal.throwIfAborted();
     await workspace.mkdir(`assets/${id}`);
     created = true;
-    await processAudio(ffmpeg, source, options, current.signal);
+    await processAudio(ffmpeg, source.url, options, current.signal);
     current.signal.throwIfAborted();
     const x = node.computedPosition.x + node.dimensions.width + 80;
     const height = node.dimensions.height || 200;
@@ -137,7 +151,7 @@ async function process() {
     await batchHistory(async () => {
       current.signal.throwIfAborted();
       if (findNode(node.id) !== node || !nodeTypes?.value?.["remote-audioNode"]) throw new Error("画布节点已变化，请重新处理");
-      addNodes([{ id, type: "remote-audioNode", position: { x, y }, data: { label: `${node.data.label || "音频"} · ${label}`, outputs: { audio: { dataType: "AUDIO", value: { url: outputPath, mimeType: "audio/mp4" } } } } }]);
+      addNodes([{ id, type: "remote-audioNode", position: { x, y }, data: { label, outputs: { audio: { dataType: "AUDIO", value: { url: outputPath, mimeType: "audio/mp4" } } } } }]);
       committed = true;
     });
     mode.value = undefined;
