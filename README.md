@@ -1,10 +1,10 @@
 # 灵梦 · LingMeng Web
 
-灵梦的配套前端，基于 [ToonFlow](https://github.com/HBAI-Ltd/Toonflow-app/tree/d2e94aca7b59659ff6b4ca15f03cf134ec7f0e1d) 的 Vue Flow 画布和节点插件改造。配套后端仓库名为 **lingmeng**，包含 FastAPI、LangGraph、项目知识库、评测报告和《深井焰痕》分镜案例。
+灵梦的配套前端，基于 [ToonFlow](https://github.com/HBAI-Ltd/Toonflow-app/tree/d2e94aca7b59659ff6b4ca15f03cf134ec7f0e1d) 的 Vue Flow 画布和节点插件改造。配套后端 [lingmeng](https://github.com/Sslosmr/lingmeng) 包含 FastAPI、LangGraph、项目知识库、评测报告和《深井焰痕》分镜案例。
 
 ## 运行灵梦
 
-按后端仓库的 `docs/localSetup.md` 启动 PostgreSQL 与 FastAPI。前端需要 Node.js 和 Bun，开发环境使用 Bun 1.3.14。在此仓库根目录执行以下命令。
+按后端仓库的[本地部署说明](https://github.com/Sslosmr/lingmeng/blob/main/docs/localSetup.md)启动 PostgreSQL 与 FastAPI。前端需要 Node.js 和 Bun，开发环境使用 Bun 1.3.14。在此仓库根目录执行以下命令。
 
 ```powershell
 bun install --frozen-lockfile
@@ -38,6 +38,7 @@ bun run typecheck
 | --- | --- |
 | 数据库项目与画布同步 | [工作区](apps/web/src/pages/workspace/databaseWorkspace.vue) · [画布请求](apps/web/src/lib/databaseCanvas.ts) |
 | Agent 对话、计划进度和生成确认 | [对话面板](apps/web/src/components/agent/databaseConversation.vue) |
+| 项目记忆、原话回读与归档恢复 | [项目记忆](apps/web/src/components/agent/projectMemory.vue) |
 | 项目资料、检索和原文回读 | [资料面板](apps/web/src/components/knowledge/knowledgePanel.vue) · [引用卡](apps/web/src/components/knowledge/knowledgeCitation.vue) |
 | 节点与媒体输出 | [节点插件](packages/nodes) · [媒体输出](packages/nodeShared/src/components/databaseMediaOutput.vue) |
 
